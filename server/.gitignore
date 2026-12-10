@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Environment variables (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Firebase service account credentials
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccount*.json
+
+# Vercel deployment artifacts
+.vercel/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
