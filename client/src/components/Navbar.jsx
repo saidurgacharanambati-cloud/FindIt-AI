@@ -7,6 +7,7 @@ import {
   Menu,
   PlusCircle,
   Search,
+  Shield,
   User,
   X,
 } from 'lucide-react'
@@ -22,9 +23,15 @@ const NAV_ITEMS = [
 ]
 
 function Navbar() {
-  const { user, unreadCount, logout } = useAuth()
+  const { user, profile, isAdmin, unreadCount, logout } = useAuth()
   const [mobileOpen, setMobileOpen] = useState(false)
   const navigate = useNavigate()
+
+  const displayName =
+    profile?.name ||
+    user?.user_metadata?.full_name ||
+    user?.email ||
+    'Campus User'
 
   const handleLogout = async () => {
     await logout()
@@ -81,10 +88,17 @@ function Navbar() {
                 )}
               </Link>
               <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-200">
-                <User className="h-3.5 w-3.5 text-indigo-400" />
-                <span className="max-w-[130px] truncate">
-                  {user.displayName || user.email}
-                </span>
+                {isAdmin ? (
+                  <Shield className="h-3.5 w-3.5 text-amber-400" />
+                ) : (
+                  <User className="h-3.5 w-3.5 text-indigo-400" />
+                )}
+                <span className="max-w-[130px] truncate">{displayName}</span>
+                {isAdmin && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                    Admin
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -136,7 +150,7 @@ function Navbar() {
                 className="mt-2 flex items-center gap-2 rounded-lg border border-slate-800 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
               >
                 <LogOut className="h-4 w-4" />
-                Sign out ({user.displayName || user.email})
+                Sign out ({displayName})
               </button>
             ) : (
               <Link

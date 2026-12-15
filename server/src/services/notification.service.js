@@ -1,136 +1,113 @@
-import { getAdminDb, getAdminMessaging } from '../config/firebaseAdmin.js'
+import { getSupabaseAdmin } from '../config/supabase.js'
 import { HttpError } from '../middleware/error.middleware.js'
 
-const NOTIFICATIONS_COLLECTION = 'notifications'
-const USERS_COLLECTION = 'users'
-
-function requireDb() {
-  const db = getAdminDb()
-  if (!db) {
+function requireSupabase() {
+  const supabase = getSupabaseAdmin()
+  if (!supabase) {
     throw new HttpError(
       503,
-      'Cloud Firestore is not configured on the server. Add Firebase Admin credentials in server/.env.',
+      'Supabase PostgreSQL is not configured on the server. Add SUPABASE_URL and SUPABASE_SECRET_KEY in server/.env.',
     )
   }
-  return db
+  return supabase
 }
 
-export async function registerFcmToken(uid, token) {
-  const db = requireDb()
-  if (!token || typeof token !== 'string') {
-    throw new HttpError(400, 'A valid FCM token is required.')
+function mapNotificationRow(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    title: row.title,
+    body: row.body,
+    type: row.type,
+    itemId: row.item_id,
+    itemType: row.item_type,
+    claimId: row.claim_id,
+    read: row.read,
+    createdAt: row.created_at,
   }
-
-  const userRef = db.collection(USERS_COLLECTION).doc(uid)
-  const snapshot = await userRef.get()
-  const existingTokens = snapshot.exists && Array.isArray(snapshot.data()?.fcmTokens)
-    ? snapshot.data().fcmTokens
-    : []
-
-  if (!existingTokens.includes(token)) {
-    await userRef.set(
-      {
-        fcmTokens: [...existingTokens.slice(-9), token],
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true },
-    )
-  }
-
-  return { registered: true }
 }
 
-export async function createAndSendNotification({
+/**
+ * Persists an in-app notification in PostgreSQL; Supabase Realtime broadcasts inserts
+ * to subscribed clients automatically.
+ */
+export async function createNotification({
   userId,
   title,
   body,
   type = 'info',
   itemId = null,
+  itemType = null,
   claimId = null,
 }) {
-  const db = getAdminDb()
-  if (!db || !userId) return null
+  const supabase = getSupabaseAdmin()
+  if (!supabase || !userId) return null
 
-  const now = new Date().toISOString()
-  const docRef = db.collection(NOTIFICATIONS_COLLECTION).doc()
-  const payload = {
-    id: docRef.id,
-    userId,
-    title,
-    body,
-    type,
-    itemId,
-    claimId,
-    read: false,
-    createdAt: now,
+  const { data, error } = await supabase
+    .from('notifications')
+    .insert({
+      user_id: userId,
+      title,
+      body,
+      type,
+      item_id: itemId,
+      item_type: itemType,
+      claim_id: claimId,
+      read: false,
+    })
+    .select()
+    .single()
+
+  if (error) {
+    console.warn('Notification insert skipped:', error.message)
+    return null
   }
 
-  await docRef.set(payload)
+  return mapNotificationRow(data)
+}
 
-  // Attempt FCM push if user has registered device tokens
-  try {
-    const messaging = getAdminMessaging()
-    const userDoc = await db.collection(USERS_COLLECTION).doc(userId).get()
-    const tokens = userDoc.exists ? userDoc.data()?.fcmTokens || [] : []
+export async function listUserNotifications(userId) {
+  const supabase = requireSupabase()
+  const { data, error } = await supabase
+    .from('notifications')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(50)
 
-    if (messaging && tokens.length > 0) {
-      const response = await messaging.sendEachForMulticast({
-        tokens,
-        notification: { title, body },
-        data: {
-          type: String(type),
-          itemId: String(itemId || ''),
-          claimId: String(claimId || ''),
-        },
-      })
-
-      const invalidTokens = []
-      response.responses.forEach((res, idx) => {
-        if (!res.success) {
-          invalidTokens.push(tokens[idx])
-        }
-      })
-
-      if (invalidTokens.length > 0) {
-        const validTokens = tokens.filter((t) => !invalidTokens.includes(t))
-        await db.collection(USERS_COLLECTION).doc(userId).set(
-          { fcmTokens: validTokens },
-          { merge: true },
-        )
-      }
-    }
-  } catch (error) {
-    console.warn('FCM dispatch skipped:', error.message)
+  if (error) {
+    throw new HttpError(500, `Failed to load notifications: ${error.message}`)
   }
 
-  return payload
+  return (data || []).map(mapNotificationRow)
 }
 
-export async function listUserNotifications(uid) {
-  const db = requireDb()
-  const snapshot = await db
-    .collection(NOTIFICATIONS_COLLECTION)
-    .where('userId', '==', uid)
-    .get()
+export async function markNotificationRead(userId, notificationId) {
+  const supabase = requireSupabase()
+  const { data: existing, error: findError } = await supabase
+    .from('notifications')
+    .select('id, user_id')
+    .eq('id', notificationId)
+    .maybeSingle()
 
-  return snapshot.docs
-    .map((doc) => ({ id: doc.id, ...doc.data() }))
-    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-    .slice(0, 50)
-}
-
-export async function markNotificationRead(uid, notificationId) {
-  const db = requireDb()
-  const ref = db.collection(NOTIFICATIONS_COLLECTION).doc(notificationId)
-  const doc = await ref.get()
-
-  if (!doc.exists) {
+  if (findError) {
+    throw new HttpError(500, findError.message)
+  }
+  if (!existing) {
     throw new HttpError(404, 'Notification not found.')
   }
-  if (doc.data()?.userId !== uid) {
+  if (existing.user_id !== userId) {
     throw new HttpError(403, 'Not authorized to update this notification.')
   }
 
-  await ref.update({ read: true })
+  const { error: updateError } = await supabase
+    .from('notifications')
+    .update({ read: true })
+    .eq('id', notificationId)
+
+  if (updateError) {
+    throw new HttpError(500, updateError.message)
+  }
+
   return { id: notificationId, read: true }
 }

@@ -2,13 +2,26 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   analyzeItemWithGemini,
+  descriptionAnalysisAgent,
   evaluateClaimWithGemini,
+  imageAnalysisAgent,
+  matchingAgent,
+  notificationAgent,
+  ownershipVerificationAgent,
   rankItemMatches,
 } from '../src/services/ai.service.js'
 
-describe('AI Service', () => {
+describe('AI Service & Multi-Agent Pipeline', () => {
+  it('exports all preserved AI agents', () => {
+    assert.equal(typeof imageAnalysisAgent, 'function')
+    assert.equal(typeof descriptionAnalysisAgent, 'function')
+    assert.equal(typeof matchingAgent, 'function')
+    assert.equal(typeof ownershipVerificationAgent, 'function')
+    assert.equal(typeof notificationAgent, 'function')
+  })
+
   it('returns empty matches when candidate list is empty', async () => {
-    const result = await rankItemMatches({ id: '1', title: 'Keys' }, [])
+    const result = await rankItemMatches({ id: '1', type: 'lost', title: 'Keys' }, [])
     assert.equal(result.source, 'none')
     assert.deepEqual(result.matches, [])
   })

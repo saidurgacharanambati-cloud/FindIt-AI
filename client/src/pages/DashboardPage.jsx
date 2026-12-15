@@ -5,6 +5,8 @@ import {
   ClipboardList,
   Loader2,
   Package,
+  Radio,
+  Shield,
   Sparkles,
   X,
 } from 'lucide-react'
@@ -14,6 +16,7 @@ import ConfigNotice from '../components/ConfigNotice'
 import ItemCard from '../components/ItemCard'
 import { useAuth } from '../context/useAuth'
 import {
+  fetchAdminOverview,
   fetchClaims,
   fetchItems,
   fetchNotifications,
@@ -23,50 +26,63 @@ import {
 } from '../services/api'
 
 function DashboardPage() {
-  const { user, refreshUnreadCount, enablePushNotifications } = useAuth()
+  const { user, profile, isAdmin, realtimeTick, refreshUnreadCount } = useAuth()
   const [tab, setTab] = useState('items')
   const [myItems, setMyItems] = useState([])
   const [claims, setClaims] = useState({ incoming: [], outgoing: [] })
   const [notifications, setNotifications] = useState([])
+  const [adminOverview, setAdminOverview] = useState(null)
   const [loading, setLoading] = useState(Boolean(user))
-  const [pushStatus, setPushStatus] = useState('')
   const [error, setError] = useState('')
   const [assessments, setAssessments] = useState({})
   const [verifyingId, setVerifyingId] = useState(null)
 
   const reloadDashboardData = useCallback(async () => {
     if (!user) return
-    const [itemsData, claimsData, notifData] = await Promise.all([
-      fetchItems({ reporterId: user.uid, limit: 50 }),
+    const requests = [
+      fetchItems({ reporterId: user.id, limit: 50 }),
       fetchClaims(),
       fetchNotifications(),
-    ])
+    ]
+    if (isAdmin) {
+      requests.push(fetchAdminOverview())
+    }
+    const [itemsData, claimsData, notifData, adminData] = await Promise.all(requests)
     setMyItems(itemsData)
     setClaims(claimsData)
     setNotifications(notifData)
-  }, [user])
+    if (adminData) {
+      setAdminOverview(adminData)
+    }
+  }, [user, isAdmin])
 
   useEffect(() => {
     if (!user) return undefined
     let active = true
 
-    Promise.all([
-      fetchItems({ reporterId: user.uid, limit: 50 }),
+    const requests = [
+      fetchItems({ reporterId: user.id, limit: 50 }),
       fetchClaims(),
       fetchNotifications(),
-    ])
-      .then(([itemsData, claimsData, notifData]) => {
+    ]
+    if (isAdmin) {
+      requests.push(fetchAdminOverview())
+    }
+
+    Promise.all(requests)
+      .then(([itemsData, claimsData, notifData, adminData]) => {
         if (!active) return
         setMyItems(itemsData)
         setClaims(claimsData)
         setNotifications(notifData)
+        if (adminData) setAdminOverview(adminData)
         setError('')
       })
       .catch((err) => {
         if (!active) return
         setError(
           err.response?.data?.error ||
-            'Unable to load dashboard data. Verify backend Firebase Admin configuration.',
+            'Unable to load dashboard data. Verify backend Supabase configuration.',
         )
       })
       .finally(() => {
@@ -76,7 +92,7 @@ function DashboardPage() {
     return () => {
       active = false
     }
-  }, [user])
+  }, [user, isAdmin, realtimeTick])
 
   const handleReviewClaim = async (claimId, status) => {
     try {
@@ -113,20 +129,6 @@ function DashboardPage() {
     }
   }
 
-  const handleEnablePush = async () => {
-    setPushStatus('')
-    try {
-      const result = await enablePushNotifications()
-      setPushStatus(
-        result.enabled
-          ? 'Browser push alerts enabled via Firebase Cloud Messaging!'
-          : result.reason,
-      )
-    } catch (err) {
-      setPushStatus(err.message || 'Could not enable push notifications.')
-    }
-  }
-
   if (!user) {
     return (
       <div className="mx-auto max-w-2xl px-4 py-12">
@@ -144,6 +146,24 @@ function DashboardPage() {
     )
   }
 
+  const tabs = [
+    { id: 'items', label: `My Reports (${myItems.length})`, icon: Package },
+    {
+      id: 'claims',
+      label: `Claims (${claims.incoming.length + claims.outgoing.length})`,
+      icon: ClipboardList,
+    },
+    {
+      id: 'notifications',
+      label: `Alerts (${notifications.filter((n) => !n.read).length} unread)`,
+      icon: Bell,
+    },
+  ]
+
+  if (isAdmin) {
+    tabs.push({ id: 'admin', label: 'Admin Audit', icon: Shield })
+  }
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -152,23 +172,15 @@ function DashboardPage() {
             My Campus Dashboard
           </h1>
           <p className="mt-1 text-sm text-slate-400">
-            Signed in as {user.displayName || user.email}
+            Signed in as {profile?.name || user.email} ({profile?.role || 'student'})
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleEnablePush}
-          className="inline-flex items-center gap-2 self-start rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-4 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20"
-        >
-          <Bell className="h-4 w-4" />
-          Enable Push Alerts (FCM)
-        </button>
+        <span className="inline-flex items-center gap-2 self-start rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-300">
+          <Radio className="h-3.5 w-3.5" />
+          Supabase Realtime Alerts Active
+        </span>
       </div>
-
-      {pushStatus && (
-        <p className="mt-3 text-xs text-indigo-300">{pushStatus}</p>
-      )}
 
       {error && (
         <div className="mt-5">
@@ -178,19 +190,7 @@ function DashboardPage() {
 
       {/* Tabs */}
       <div className="mt-6 flex flex-wrap gap-2 border-b border-slate-800 pb-3">
-        {[
-          { id: 'items', label: `My Reports (${myItems.length})`, icon: Package },
-          {
-            id: 'claims',
-            label: `Claims (${claims.incoming.length + claims.outgoing.length})`,
-            icon: ClipboardList,
-          },
-          {
-            id: 'notifications',
-            label: `Alerts (${notifications.filter((n) => !n.read).length} unread)`,
-            icon: Bell,
-          },
-        ].map(({ id, label, icon: Icon }) => (
+        {tabs.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             type="button"
@@ -251,7 +251,8 @@ function DashboardPage() {
                         </span>
                       </div>
                       <p className="mt-2 text-xs text-slate-400">
-                        From: {claim.claimantName} ({claim.claimantEmail})
+                        From: {claim.claimantName}
+                        {claim.claimantEmail ? ` (${claim.claimantEmail})` : ''}
                       </p>
                       {claim.verificationAnswer && (
                         <p className="mt-2 rounded-lg bg-slate-950 p-2.5 text-xs text-slate-200">
@@ -263,20 +264,27 @@ function DashboardPage() {
                           {claim.message}
                         </p>
                       )}
-                      {assessments[claim.id] && (
+                      {(assessments[claim.id] || claim.aiAssessment) && (
                         <div className="mt-2.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-2.5 text-xs text-indigo-100">
-                          <div className="flex items-center justify-between font-semibold">
-                            <span className="flex items-center gap-1 text-indigo-300">
-                              <Sparkles className="h-3.5 w-3.5" />
-                              Gemini Assessment ({assessments[claim.id].confidenceScore}%)
-                            </span>
-                            <span className="uppercase text-[10px] text-indigo-200">
-                              {assessments[claim.id].recommendedAction}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-indigo-100/90">
-                            {assessments[claim.id].summary}
-                          </p>
+                          {(() => {
+                            const assessment = assessments[claim.id] || claim.aiAssessment
+                            return (
+                              <>
+                                <div className="flex items-center justify-between font-semibold">
+                                  <span className="flex items-center gap-1 text-indigo-300">
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                    Gemini Assessment ({assessment.confidenceScore}%)
+                                  </span>
+                                  <span className="text-[10px] uppercase text-indigo-200">
+                                    {assessment.recommendedAction}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-indigo-100/90">
+                                  {assessment.summary}
+                                </p>
+                              </>
+                            )
+                          })()}
                         </div>
                       )}
                       {claim.status === 'pending' && (
@@ -343,6 +351,11 @@ function DashboardPage() {
                       <p className="mt-2 text-xs text-slate-300">
                         {claim.verificationAnswer || claim.message}
                       </p>
+                      {claim.status === 'approved' && claim.ownerEmail && (
+                        <p className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-emerald-200">
+                          Approved handover contact: {claim.ownerName} ({claim.ownerEmail})
+                        </p>
+                      )}
                     </div>
                   ))
                 ) : (
@@ -395,6 +408,58 @@ function DashboardPage() {
               ) : (
                 <p className="text-xs text-slate-500">No notifications yet.</p>
               )}
+            </div>
+          )}
+
+          {tab === 'admin' && isAdmin && adminOverview && (
+            <div className="space-y-6">
+              <div className="grid gap-4 sm:grid-cols-5">
+                {[
+                  { label: 'Users', value: adminOverview.metrics.users },
+                  { label: 'Lost Items', value: adminOverview.metrics.lostItems },
+                  { label: 'Found Items', value: adminOverview.metrics.foundItems },
+                  { label: 'Pending Claims', value: adminOverview.metrics.pendingClaims },
+                  { label: 'Recoveries', value: adminOverview.metrics.recoveries },
+                ].map((metric) => (
+                  <div
+                    key={metric.label}
+                    className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4"
+                  >
+                    <p className="text-xs text-slate-400">{metric.label}</p>
+                    <p className="mt-1 text-2xl font-bold text-white">
+                      {metric.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+                <h2 className="text-sm font-semibold text-white">
+                  Recent Administrator Activity Logs
+                </h2>
+                {adminOverview.activityLogs.length > 0 ? (
+                  <div className="mt-3 space-y-2 text-xs">
+                    {adminOverview.activityLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-950 px-3 py-2 text-slate-300"
+                      >
+                        <span>
+                          <strong className="text-amber-300">{log.action}</strong>{' '}
+                          on {log.target_table}
+                        </span>
+                        <span className="text-slate-500">
+                          {log.created_at?.slice(0, 19).replace('T', ' ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-slate-500">
+                    No moderation logs recorded yet.
+                  </p>
+                )}
+              </div>
             </div>
           )}
         </div>

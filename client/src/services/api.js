@@ -21,7 +21,7 @@ apiClient.interceptors.request.use(async (config) => {
         config.headers.Authorization = `Bearer ${token}`
       }
     } catch {
-      // Proceed without auth header if token fetch fails
+      // Proceed without auth header if session lookup fails
     }
   }
   return config
@@ -30,6 +30,16 @@ apiClient.interceptors.request.use(async (config) => {
 export async function fetchHealth() {
   const { data } = await apiClient.get('/health')
   return data
+}
+
+export async function fetchCurrentProfile() {
+  const { data } = await apiClient.get('/auth/me')
+  return data.profile
+}
+
+export async function fetchLocations() {
+  const { data } = await apiClient.get('/items/locations')
+  return data.locations || []
 }
 
 export async function fetchStats() {
@@ -106,8 +116,8 @@ export async function markNotificationRead(id) {
   return data
 }
 
-export async function registerFcmToken(token) {
-  const { data } = await apiClient.post('/notifications/fcm-token', { token })
+export async function fetchAdminOverview() {
+  const { data } = await apiClient.get('/admin/overview')
   return data
 }
 

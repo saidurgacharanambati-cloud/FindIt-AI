@@ -2,6 +2,7 @@ import { Router } from 'express'
 import {
   getItem,
   getItems,
+  getLocations,
   getStats,
   patchItem,
   postItem,
@@ -12,6 +13,7 @@ import { uploadImage } from '../middleware/upload.middleware.js'
 
 const router = Router()
 
+router.get('/locations', getLocations)
 router.get('/stats', getStats)
 router.get('/', optionalAuth, getItems)
 router.get('/:id', optionalAuth, getItem)

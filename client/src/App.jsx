@@ -2,6 +2,7 @@ import { Suspense, lazy } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import Footer from './components/Footer'
 import Navbar from './components/Navbar'
+import ProtectedRoute from './components/ProtectedRoute'
 import { AuthProvider } from './context/AuthContext'
 
 const HomePage = lazy(() => import('./pages/HomePage'))
@@ -32,9 +33,23 @@ function App() {
                 <Route path="/" element={<HomePage />} />
                 <Route path="/explore" element={<ExplorePage />} />
                 <Route path="/map" element={<CampusMapPage />} />
-                <Route path="/report" element={<ReportItemPage />} />
+                <Route
+                  path="/report"
+                  element={
+                    <ProtectedRoute>
+                      <ReportItemPage />
+                    </ProtectedRoute>
+                  }
+                />
                 <Route path="/items/:id" element={<ItemDetailPage />} />
-                <Route path="/dashboard" element={<DashboardPage />} />
+                <Route
+                  path="/dashboard"
+                  element={
+                    <ProtectedRoute>
+                      <DashboardPage />
+                    </ProtectedRoute>
+                  }
+                />
                 <Route path="/auth" element={<AuthPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>

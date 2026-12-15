@@ -32,7 +32,7 @@ function ExplorePage() {
     } catch (err) {
       setError(
         err.response?.data?.error ||
-          'Unable to load items. Make sure the backend server and Firebase Firestore are configured.',
+          'Unable to load items. Make sure the backend server and Supabase PostgreSQL are configured.',
       )
       setItems([])
     } finally {
@@ -146,7 +146,7 @@ function ExplorePage() {
 
       {error && (
         <div className="mt-6">
-          <ConfigNotice title="Backend or Firestore Unavailable" message={error} />
+          <ConfigNotice title="Backend or Supabase Unavailable" message={error} />
         </div>
       )}
 

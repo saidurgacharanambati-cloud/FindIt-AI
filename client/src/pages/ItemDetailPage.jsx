@@ -26,7 +26,7 @@ import {
 
 function ItemDetailPage() {
   const { id } = useParams()
-  const { user } = useAuth()
+  const { user, isAdmin } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -38,6 +38,7 @@ function ItemDetailPage() {
     () => location.state?.initialMatches || [],
   )
   const [matchSource, setMatchSource] = useState('')
+  const [matchError, setMatchError] = useState('')
   const [matching, setMatching] = useState(false)
 
   const [editing, setEditing] = useState(false)
@@ -89,12 +90,13 @@ function ItemDetailPage() {
 
   const handleRunAiMatch = async () => {
     setMatching(true)
+    setMatchError('')
     try {
       const data = await fetchAiMatches(id)
       setMatches(data.matches || [])
       setMatchSource(data.source || '')
-    } catch {
-      setMatches([])
+    } catch (err) {
+      setMatchError(err.response?.data?.error || 'Unable to scan matches right now.')
     } finally {
       setMatching(false)
     }
@@ -177,7 +179,8 @@ function ItemDetailPage() {
     )
   }
 
-  const isOwner = user?.uid && user.uid === item.reporterId
+  const canManage = Boolean(user?.id && (user.id === item.reporterId || isAdmin))
+  const isOwner = Boolean(user?.id && user.id === item.reporterId)
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
@@ -357,7 +360,7 @@ function ItemDetailPage() {
                 </div>
               )}
 
-              {isOwner && !editing && (
+              {canManage && !editing && (
                 <div className="mt-6 flex flex-wrap gap-3 border-t border-slate-800 pt-5">
                   <button
                     type="button"
@@ -422,23 +425,30 @@ function ItemDetailPage() {
                 <Sparkles className="h-4 w-4 text-indigo-400" />
                 AI Potential Matches
               </h2>
-              <button
-                type="button"
-                onClick={handleRunAiMatch}
-                disabled={matching}
-                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-              >
-                {matching ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  'Scan Matches'
-                )}
-              </button>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={handleRunAiMatch}
+                  disabled={matching}
+                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {matching ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    'Scan Matches'
+                  )}
+                </button>
+              )}
             </div>
             <p className="mt-1 text-xs text-slate-400">
-              Compares this {item.type} item against open{' '}
-              {item.type === 'lost' ? 'found' : 'lost'} items on campus.
+              {canManage
+                ? `Compares this ${item.type} item against open ${item.type === 'lost' ? 'found' : 'lost'} items on campus.`
+                : 'AI matching runs automatically when the reporter publishes or scans this item.'}
             </p>
+
+            {matchError && (
+              <p className="mt-2 text-xs text-rose-300">{matchError}</p>
+            )}
 
             {matchSource && (
               <p className="mt-2 text-[11px] uppercase tracking-wider text-indigo-300">
@@ -470,8 +480,9 @@ function ItemDetailPage() {
                 ))
               ) : (
                 <p className="text-xs text-slate-500">
-                  Click &ldquo;Scan Matches&rdquo; to find likely counterpart
-                  reports.
+                  {canManage
+                    ? 'Click “Scan Matches” to find likely counterpart reports.'
+                    : 'No AI matches displayed for this listing yet.'}
                 </p>
               )}
             </div>

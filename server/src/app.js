@@ -1,7 +1,9 @@
 import cors from 'cors'
 import express from 'express'
 import { errorHandler } from './middleware/error.middleware.js'
+import adminRoutes from './routes/admin.routes.js'
 import aiRoutes from './routes/ai.routes.js'
+import authRoutes from './routes/auth.routes.js'
 import claimsRoutes from './routes/claims.routes.js'
 import healthRoutes from './routes/health.routes.js'
 import itemsRoutes from './routes/items.routes.js'
@@ -29,6 +31,8 @@ app.get('/', (_req, res) => {
 })
 
 app.use('/api', healthRoutes)
+app.use('/api/auth', authRoutes)
+app.use('/api/admin', adminRoutes)
 app.use('/api/items', itemsRoutes)
 app.use('/api/ai', aiRoutes)
 app.use('/api/claims', claimsRoutes)

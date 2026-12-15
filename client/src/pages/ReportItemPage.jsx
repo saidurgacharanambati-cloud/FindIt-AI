@@ -5,12 +5,13 @@ import ConfigNotice from '../components/ConfigNotice'
 import { CAMPUS_ZONES, ITEM_CATEGORIES } from '../constants/campus'
 import { useAuth } from '../context/useAuth'
 import { analyzeItemWithAI, createItem } from '../services/api'
+import { compressImageFile } from '../utils/imageCompression'
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 function ReportItemPage() {
-  const { user, firebaseReady } = useAuth()
+  const { user, supabaseReady } = useAuth()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
 
@@ -26,13 +27,14 @@ function ReportItemPage() {
   const [tags, setTags] = useState('')
   const [building, setBuilding] = useState(CAMPUS_ZONES[0].name)
   const [coordinates, setCoordinates] = useState({
-    lat: CAMPUS_ZONES[0].lat,
-    lng: CAMPUS_ZONES[0].lng,
+    x: CAMPUS_ZONES[0].gridX,
+    y: CAMPUS_ZONES[0].gridY,
   })
   const [locationName, setLocationName] = useState('')
   const [eventDate, setEventDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [description, setDescription] = useState('')
   const [verificationQuestion, setVerificationQuestion] = useState('')
+  const [expectedAnswerHint, setExpectedAnswerHint] = useState('')
 
   const [aiLoading, setAiLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -51,11 +53,21 @@ function ReportItemPage() {
     setBuilding(zoneName)
     const zone = CAMPUS_ZONES.find((z) => z.name === zoneName)
     if (zone) {
-      setCoordinates({ lat: zone.lat, lng: zone.lng })
+      setCoordinates({ x: zone.gridX, y: zone.gridY })
     }
   }
 
-  const handleImageChange = (e) => {
+  const handleMapClick = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect()
+    const x = Math.max(2, Math.min(98, ((e.clientX - rect.left) / rect.width) * 100))
+    const y = Math.max(2, Math.min(98, ((e.clientY - rect.top) / rect.height) * 100))
+    setCoordinates({
+      x: Number(x.toFixed(2)),
+      y: Number(y.toFixed(2)),
+    })
+  }
+
+  const handleImageChange = async (e) => {
     const file = e.target.files?.[0]
     if (!file) return
 
@@ -69,8 +81,9 @@ function ReportItemPage() {
     }
 
     setError('')
-    setImageFile(file)
-    setImagePreview(URL.createObjectURL(file))
+    const compressed = await compressImageFile(file)
+    setImageFile(compressed)
+    setImagePreview(URL.createObjectURL(compressed))
     setAiStatus('')
   }
 
@@ -104,7 +117,7 @@ function ReportItemPage() {
     } catch (err) {
       setError(
         err.response?.data?.error ||
-          'Gemini AI analysis failed. Ensure GEMINI_API_KEY and Firebase Auth are configured.',
+          'Gemini AI analysis failed. Ensure GEMINI_API_KEY and Supabase Auth are configured.',
       )
     } finally {
       setAiLoading(false)
@@ -136,9 +149,12 @@ function ReportItemPage() {
       if (verificationQuestion.trim()) {
         formData.append('verificationQuestion', verificationQuestion.trim())
       }
+      if (expectedAnswerHint.trim()) {
+        formData.append('expectedAnswerHint', expectedAnswerHint.trim())
+      }
       if (coordinates) {
-        formData.append('lat', String(coordinates.lat))
-        formData.append('lng', String(coordinates.lng))
+        formData.append('coordX', String(coordinates.x))
+        formData.append('coordY', String(coordinates.y))
       }
       if (imageFile) {
         formData.append('image', imageFile)
@@ -167,14 +183,14 @@ function ReportItemPage() {
       {!user && (
         <div className="mt-5">
           <ConfigNotice
-            title={firebaseReady ? 'Sign In Required' : 'Firebase Auth Setup Needed'}
+            title={supabaseReady ? 'Sign In Required' : 'Supabase Auth Setup Needed'}
             message={
-              firebaseReady
+              supabaseReady
                 ? 'Please sign in before publishing a lost or found report.'
-                : 'Configure Firebase keys in client/.env and server/.env to enable authenticated submissions.'
+                : 'Configure Supabase keys in client/.env and server/.env to enable authenticated submissions.'
             }
           />
-          {firebaseReady && (
+          {supabaseReady && (
             <Link
               to="/auth"
               className="mt-3 inline-block rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500"
@@ -228,7 +244,7 @@ function ReportItemPage() {
               ) : (
                 <div className="px-3 text-xs text-slate-400">
                   <ImagePlus className="mx-auto mb-2 h-6 w-6 text-indigo-400" />
-                  Click to upload photo (max 5 MB)
+                  Click to upload photo (auto-compressed, max 5 MB)
                 </div>
               )}
               <input
@@ -377,14 +393,45 @@ function ReportItemPage() {
             />
           </div>
 
-          {/* Interactive Campus Zone Quick Pin */}
+          {/* Interactive Custom Campus Pin Picker */}
           <div className="sm:col-span-2 rounded-2xl border border-slate-800 bg-slate-950/60 p-3.5">
             <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Quick Campus Zone Pin</span>
+              <span>Click map to adjust exact campus pin (or select zone)</span>
               <span className="font-mono text-[11px] text-indigo-300">
-                {coordinates.lat.toFixed(4)}, {coordinates.lng.toFixed(4)}
+                X: {coordinates.x}% • Y: {coordinates.y}%
               </span>
             </div>
+
+            <div
+              onClick={handleMapClick}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') handleZoneChange(building)
+              }}
+              className="relative mt-2.5 h-36 w-full cursor-crosshair overflow-hidden rounded-xl border border-slate-800 bg-slate-950"
+              style={{
+                backgroundImage: 'radial-gradient(rgba(99,102,241,0.22) 1px, transparent 1px)',
+                backgroundSize: '18px 18px',
+              }}
+            >
+              {CAMPUS_ZONES.map((zone) => (
+                <span
+                  key={zone.shortCode}
+                  style={{ left: `${zone.gridX}%`, top: `${zone.gridY}%` }}
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-400"
+                >
+                  {zone.shortCode}
+                </span>
+              ))}
+              <span
+                style={{ left: `${coordinates.x}%`, top: `${coordinates.y}%` }}
+                className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white p-1.5 shadow-lg ${
+                  type === 'lost' ? 'bg-rose-500' : 'bg-emerald-500'
+                }`}
+              />
+            </div>
+
             <div className="mt-2.5 flex flex-wrap gap-1.5">
               {CAMPUS_ZONES.map((zone) => (
                 <button
@@ -431,18 +478,35 @@ function ReportItemPage() {
           </div>
 
           {type === 'found' && (
-            <div className="sm:col-span-2">
-              <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                Ownership Verification Question (optional)
-              </label>
-              <input
-                type="text"
-                value={verificationQuestion}
-                onChange={(e) => setVerificationQuestion(e.target.value)}
-                placeholder="e.g., What sticker is on the inside cover or what is the lock-screen wallpaper?"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
+            <>
+              <div className="sm:col-span-2">
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  Ownership Verification Question (optional)
+                </label>
+                <input
+                  type="text"
+                  value={verificationQuestion}
+                  onChange={(e) => setVerificationQuestion(e.target.value)}
+                  placeholder="e.g., What sticker is on the inside cover or what is the lock-screen wallpaper?"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              {verificationQuestion.trim() && (
+                <div className="sm:col-span-2">
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    Private Expected Answer Hint (hidden from claimants)
+                  </label>
+                  <input
+                    type="text"
+                    value={expectedAnswerHint}
+                    onChange={(e) => setExpectedAnswerHint(e.target.value)}
+                    placeholder="e.g., Blue astronaut sticker inside left corner"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              )}
+            </>
           )}
         </div>
 

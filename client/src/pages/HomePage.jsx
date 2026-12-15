@@ -129,9 +129,9 @@ function HomePage() {
                 API Connected
               </span>
               <span>
-                Firestore:{' '}
+                Supabase:{' '}
                 <strong className="text-slate-200">
-                  {health.integrations?.firebaseAdmin ? 'Ready' : 'Needs .env'}
+                  {health.integrations?.supabase ? 'Ready' : 'Needs .env'}
                 </strong>
               </span>
               <span>
@@ -236,7 +236,7 @@ function HomePage() {
         ) : (
           <div className="mt-6 rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center">
             <p className="text-sm text-slate-300">
-              No open items to display yet. Configure Firebase in{' '}
+              No open items to display yet. Configure Supabase in{' '}
               <code className="text-indigo-300">.env</code> and report the first
               lost or found item!
             </p>

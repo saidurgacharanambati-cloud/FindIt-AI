@@ -6,10 +6,10 @@ node_modules/
 .env.*
 !.env.example
 
-# Firebase service account credentials
-*firebase-adminsdk*.json
+# Sensitive credential files
 *service-account*.json
 serviceAccount*.json
+*.pem
 
 # Vercel deployment artifacts
 .vercel/

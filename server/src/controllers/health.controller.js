@@ -1,5 +1,5 @@
-import { isFirebaseAdminConfigured } from '../config/firebaseAdmin.js'
 import { isGeminiConfigured } from '../config/gemini.js'
+import { isSupabaseConfigured } from '../config/supabase.js'
 
 /**
  * Health check controller returning server readiness and integration status flags.
@@ -9,7 +9,7 @@ export function getHealthStatus(_req, res) {
     status: 'ok',
     service: 'findit-ai-server',
     integrations: {
-      firebaseAdmin: isFirebaseAdminConfigured(),
+      supabase: isSupabaseConfigured(),
       gemini: isGeminiConfigured(),
     },
     timestamp: new Date().toISOString(),

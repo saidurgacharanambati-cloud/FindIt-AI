@@ -2,7 +2,7 @@ import { asyncHandler } from '../middleware/error.middleware.js'
 import { createClaim, listClaimsForUser, reviewClaim } from '../services/claims.service.js'
 
 export const getClaims = asyncHandler(async (req, res) => {
-  const claims = await listClaimsForUser(req.user.uid)
+  const claims = await listClaimsForUser(req.user.id)
   res.status(200).json(claims)
 })
 
@@ -25,7 +25,7 @@ export const patchClaim = asyncHandler(async (req, res) => {
       status: req.body?.status,
       reviewerNote: req.body?.reviewerNote,
     },
-    req.user.uid,
+    req.user,
   )
   res.status(200).json({ claim })
 })

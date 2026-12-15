@@ -1,5 +1,8 @@
 import { GEMINI_MODEL, getGeminiClient, isGeminiConfigured } from '../config/gemini.js'
+import { getSupabaseAdmin } from '../config/supabase.js'
 import { HttpError } from '../middleware/error.middleware.js'
+import { createNotification } from './notification.service.js'
+import { downloadImageFromStorage } from './storage.service.js'
 
 export const ITEM_CATEGORIES = [
   'Electronics',
@@ -35,10 +38,9 @@ function normalizeCategory(category) {
 }
 
 /**
- * Uses Gemini multimodal generation to extract structured lost/found metadata
- * from an item image and/or user notes.
+ * Image Analysis Agent: inspects an uploaded or stored item image buffer using Gemini Vision.
  */
-export async function analyzeItemWithGemini({ imageBase64, mimeType, notes }) {
+export async function imageAnalysisAgent({ imageBase64, mimeType, storagePath, user }) {
   const client = getGeminiClient()
   if (!client || !isGeminiConfigured()) {
     throw new HttpError(
@@ -47,12 +49,70 @@ export async function analyzeItemWithGemini({ imageBase64, mimeType, notes }) {
     )
   }
 
-  if (!imageBase64 && (!notes || !notes.trim())) {
-    throw new HttpError(400, 'Provide an item image or description notes to analyze.')
+  let resolvedBase64 = imageBase64
+  let resolvedMime = mimeType
+
+  if (!resolvedBase64 && storagePath) {
+    const downloaded = await downloadImageFromStorage(storagePath, user)
+    resolvedBase64 = downloaded.buffer.toString('base64')
+    resolvedMime = downloaded.mimeType
   }
 
-  const prompt = `You are an AI assistant for FindIt AI, a college campus Lost & Found platform.
-Analyze the provided item image and/or notes, and return ONLY valid JSON with this exact schema:
+  if (!resolvedBase64 || !resolvedMime) {
+    return null
+  }
+
+  const response = await client.models.generateContent({
+    model: GEMINI_MODEL,
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text: `You are the Image Analysis Agent for FindIt AI (college campus Lost & Found).
+Inspect the image and return ONLY valid JSON describing visible physical traits:
+{
+  "objectType": "what the item is",
+  "color": "primary color(s)",
+  "brand": "visible brand/logo or Unknown",
+  "condition": "visible condition",
+  "distinctiveFeatures": ["visible visual detail 1", "detail 2"]
+}`,
+          },
+          {
+            inlineData: {
+              data: resolvedBase64,
+              mimeType: resolvedMime,
+            },
+          },
+        ],
+      },
+    ],
+    config: {
+      responseMimeType: 'application/json',
+      temperature: 0.15,
+    },
+  })
+
+  return safeParseJson(response.text)
+}
+
+/**
+ * Description Analysis Agent: synthesizes structured listing fields, tags, and a
+ * verification question from user notes and optional Image Analysis Agent traits.
+ */
+export async function descriptionAnalysisAgent({ notes, imageTraits }) {
+  const client = getGeminiClient()
+  if (!client || !isGeminiConfigured()) {
+    throw new HttpError(
+      503,
+      'Gemini API is not configured on the server. Add GEMINI_API_KEY in server/.env.',
+    )
+  }
+
+  const prompt = `You are the Description Analysis Agent for FindIt AI, a college campus Lost & Found platform.
+Combine the visual traits (if any) and user notes into structured JSON. Do not invent unseen facts.
+Return ONLY valid JSON:
 {
   "title": "concise 2-6 word item title",
   "category": "one of: ${ITEM_CATEGORIES.join(', ')}",
@@ -65,21 +125,12 @@ Analyze the provided item image and/or notes, and return ONLY valid JSON with th
   "verificationQuestion": "one smart ownership verification question a genuine owner could answer"
 }
 
-User notes: ${notes?.trim() || 'None provided'}`
-
-  const parts = [{ text: prompt }]
-  if (imageBase64 && mimeType) {
-    parts.push({
-      inlineData: {
-        data: imageBase64,
-        mimeType,
-      },
-    })
-  }
+Visual Traits JSON: ${imageTraits ? JSON.stringify(imageTraits) : 'None'}
+User Notes: ${notes?.trim() || 'None provided'}`
 
   const response = await client.models.generateContent({
     model: GEMINI_MODEL,
-    contents: [{ role: 'user', parts }],
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
     config: {
       responseMimeType: 'application/json',
       temperature: 0.2,
@@ -94,18 +145,44 @@ User notes: ${notes?.trim() || 'None provided'}`
   return {
     title: String(parsed.title || 'Campus Item').slice(0, 80),
     category: normalizeCategory(parsed.category),
-    color: String(parsed.color || 'Unspecified').slice(0, 40),
-    brand: String(parsed.brand || 'Unknown').slice(0, 50),
-    condition: String(parsed.condition || 'Unspecified').slice(0, 40),
+    color: String(parsed.color || imageTraits?.color || 'Unspecified').slice(0, 40),
+    brand: String(parsed.brand || imageTraits?.brand || 'Unknown').slice(0, 50),
+    condition: String(parsed.condition || imageTraits?.condition || 'Unspecified').slice(0, 40),
     distinctiveFeatures: Array.isArray(parsed.distinctiveFeatures)
       ? parsed.distinctiveFeatures.map(String).slice(0, 5)
       : [],
     suggestedTags: Array.isArray(parsed.suggestedTags)
-      ? parsed.suggestedTags.map((tag) => String(tag).toLowerCase().trim()).filter(Boolean).slice(0, 8)
+      ? parsed.suggestedTags
+          .map((tag) => String(tag).toLowerCase().trim())
+          .filter(Boolean)
+          .slice(0, 8)
       : [],
     description: String(parsed.description || '').slice(0, 500),
     verificationQuestion: String(parsed.verificationQuestion || '').slice(0, 200),
   }
+}
+
+/**
+ * Orchestrates Image Analysis Agent + Description Analysis Agent for uploaded or stored images.
+ */
+export async function analyzeItemWithGemini({ imageBase64, mimeType, storagePath, notes, user }) {
+  if (!isGeminiConfigured()) {
+    throw new HttpError(
+      503,
+      'Gemini API is not configured on the server. Add GEMINI_API_KEY in server/.env.',
+    )
+  }
+
+  if (!imageBase64 && !storagePath && (!notes || !notes.trim())) {
+    throw new HttpError(400, 'Provide an item image or description notes to analyze.')
+  }
+
+  const imageTraits =
+    imageBase64 || storagePath
+      ? await imageAnalysisAgent({ imageBase64, mimeType, storagePath, user })
+      : null
+
+  return descriptionAnalysisAgent({ notes, imageTraits })
 }
 
 function summarizeItemForMatching(item) {
@@ -126,7 +203,13 @@ function summarizeItemForMatching(item) {
 
 function computeHeuristicMatches(targetItem, candidateItems) {
   const targetTokens = new Set(
-    [targetItem.title, targetItem.description, targetItem.color, targetItem.brand, ...(targetItem.tags || [])]
+    [
+      targetItem.title,
+      targetItem.description,
+      targetItem.color,
+      targetItem.brand,
+      ...(targetItem.tags || []),
+    ]
       .join(' ')
       .toLowerCase()
       .split(/\W+/)
@@ -184,8 +267,34 @@ function computeHeuristicMatches(targetItem, candidateItems) {
     .slice(0, 5)
 }
 
+async function persistAiMatches(targetItem, matches, source) {
+  const supabase = getSupabaseAdmin()
+  if (!supabase || !matches?.length || source === 'none') return
+
+  const rows = matches.map((match) => {
+    const lostItemId = targetItem.type === 'lost' ? targetItem.id : match.itemId
+    const foundItemId = targetItem.type === 'found' ? targetItem.id : match.itemId
+    return {
+      lost_item_id: lostItemId,
+      found_item_id: foundItemId,
+      match_score: match.matchScore,
+      confidence: match.confidence,
+      reason: match.reason,
+      match_source: source === 'gemini' ? 'gemini' : 'heuristic',
+    }
+  })
+
+  const { error } = await supabase
+    .from('ai_matches')
+    .upsert(rows, { onConflict: 'lost_item_id,found_item_id' })
+
+  if (error) {
+    console.warn('Persisting ai_matches skipped:', error.message)
+  }
+}
+
 /**
- * Ranks opposite-type open items for semantic similarity using Gemini,
+ * Matching Agent: ranks opposite-type open items for semantic similarity using Gemini,
  * falling back to deterministic keyword scoring if Gemini is not configured.
  */
 export async function rankItemMatches(targetItem, candidateItems) {
@@ -195,14 +304,13 @@ export async function rankItemMatches(targetItem, candidateItems) {
 
   const client = getGeminiClient()
   if (!client || !isGeminiConfigured()) {
-    return {
-      matches: computeHeuristicMatches(targetItem, candidateItems),
-      source: 'heuristic',
-    }
+    const matches = computeHeuristicMatches(targetItem, candidateItems)
+    await persistAiMatches(targetItem, matches, 'heuristic')
+    return { matches, source: 'heuristic' }
   }
 
   const slicedCandidates = candidateItems.slice(0, 25)
-  const prompt = `You are a matching engine for FindIt AI, a college campus Lost & Found platform.
+  const prompt = `You are the Matching Agent for FindIt AI, a college campus Lost & Found platform.
 Compare the TARGET item against the CANDIDATE opposite-type items and return the top potential matches (score >= 40, up to 5 items).
 Return ONLY valid JSON:
 {
@@ -234,10 +342,9 @@ ${JSON.stringify(slicedCandidates.map(summarizeItemForMatching), null, 2)}`
 
     const parsed = safeParseJson(response.text)
     if (!parsed || !Array.isArray(parsed.matches)) {
-      return {
-        matches: computeHeuristicMatches(targetItem, slicedCandidates),
-        source: 'heuristic',
-      }
+      const fallbackMatches = computeHeuristicMatches(targetItem, slicedCandidates)
+      await persistAiMatches(targetItem, fallbackMatches, 'heuristic')
+      return { matches: fallbackMatches, source: 'heuristic' }
     }
 
     const candidateMap = new Map(slicedCandidates.map((item) => [item.id, item]))
@@ -250,7 +357,9 @@ ${JSON.stringify(slicedCandidates.map(summarizeItemForMatching), null, 2)}`
           itemId: match.itemId,
           matchScore: score,
           confidence:
-            match.confidence === 'high' || match.confidence === 'medium' || match.confidence === 'low'
+            match.confidence === 'high' ||
+            match.confidence === 'medium' ||
+            match.confidence === 'low'
               ? match.confidence
               : score >= 75
                 ? 'high'
@@ -265,18 +374,21 @@ ${JSON.stringify(slicedCandidates.map(summarizeItemForMatching), null, 2)}`
       .sort((a, b) => b.matchScore - a.matchScore)
       .slice(0, 5)
 
+    await persistAiMatches(targetItem, enriched, 'gemini')
     return { matches: enriched, source: 'gemini' }
   } catch (error) {
     console.warn('Gemini matching failed, falling back to heuristic:', error.message)
-    return {
-      matches: computeHeuristicMatches(targetItem, slicedCandidates),
-      source: 'heuristic',
-    }
+    const fallbackMatches = computeHeuristicMatches(targetItem, slicedCandidates)
+    await persistAiMatches(targetItem, fallbackMatches, 'heuristic')
+    return { matches: fallbackMatches, source: 'heuristic' }
   }
 }
 
+export const matchingAgent = rankItemMatches
+
 /**
- * Evaluates a claimant's verification answer against the item's details using Gemini.
+ * Ownership Verification Agent: evaluates a claimant's verification answer against item
+ * traits and private question hints using Gemini. Never auto-approves claims.
  */
 export async function evaluateClaimWithGemini({ item, claim }) {
   const client = getGeminiClient()
@@ -287,8 +399,9 @@ export async function evaluateClaimWithGemini({ item, claim }) {
     )
   }
 
-  const prompt = `You are an ownership verification assistant for FindIt AI, a college campus Lost & Found platform.
+  const prompt = `You are the Ownership Verification Agent for FindIt AI, a college campus Lost & Found platform.
 Compare the claimant's verification answer and message against the reported item details.
+IMPORTANT: Your assessment is strictly advisory for the human item holder. Never auto-approve ownership.
 Return ONLY valid JSON:
 {
   "matchLikelihood": "high | medium | low",
@@ -305,6 +418,7 @@ Brand: ${item.brand || 'Unspecified'}
 Description: ${item.description}
 Tags: ${(item.tags || []).join(', ')}
 Verification Question: ${item.verificationQuestion || 'None'}
+Private Answer Hint: ${item.expectedAnswerHint || 'None'}
 
 CLAIMANT SUBMISSION:
 Verification Answer: ${claim.verificationAnswer || 'None'}
@@ -343,4 +457,37 @@ Message: ${claim.message || 'None'}`
     summary: String(parsed.summary || 'Review claimant details manually before handover.'),
     recommendedAction: action,
   }
+}
+
+export const ownershipVerificationAgent = evaluateClaimWithGemini
+
+/**
+ * Notification Agent: dispatches persistent & Realtime alerts via Supabase.
+ */
+export async function notificationAgent(payload) {
+  return createNotification(payload)
+}
+
+/**
+ * Agent Orchestrator: runs Matching Agent -> persists ai_matches -> triggers Notification Agent
+ * for high-confidence opposite-type matches without blocking report submission.
+ */
+export async function orchestrateNewItemAgents({ item, candidates }) {
+  const { matches, source } = await matchingAgent(item, candidates)
+  const topMatches = matches.filter((m) => m.matchScore >= 70).slice(0, 3)
+
+  await Promise.all(
+    topMatches.map((match) =>
+      notificationAgent({
+        userId: match.item.reporterId,
+        title: `Potential AI Match (${match.matchScore}%)`,
+        body: `A ${item.type} "${item.title}" matches your ${match.item.type} "${match.item.title}".`,
+        type: 'ai_match',
+        itemId: item.id,
+        itemType: item.type,
+      }),
+    ),
+  )
+
+  return { matches, source }
 }

@@ -9,8 +9,8 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/firebase')) {
-            return 'firebase'
+          if (id.includes('node_modules/@supabase')) {
+            return 'supabase'
           }
           if (id.includes('node_modules/react') || id.includes('node_modules/react-router')) {
             return 'react-vendor'
