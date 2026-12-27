@@ -17,6 +17,11 @@ const FALLBACK_CAMPUS_LOCATIONS = [
     description: 'Reading halls, study pods, and main circulation desk',
     gridX: 46,
     gridY: 32,
+    latitude: null,
+    longitude: null,
+    isVerifiedCoordinate: false,
+    googleMapsQuery: '',
+    isActive: true,
   },
   {
     shortCode: 'SUN',
@@ -24,6 +29,11 @@ const FALLBACK_CAMPUS_LOCATIONS = [
     description: 'Campus lounge, club offices, and info counter',
     gridX: 30,
     gridY: 56,
+    latitude: null,
+    longitude: null,
+    isVerifiedCoordinate: false,
+    googleMapsQuery: '',
+    isActive: true,
   },
   {
     shortCode: 'ENG',
@@ -31,6 +41,11 @@ const FALLBACK_CAMPUS_LOCATIONS = [
     description: 'Computer science labs, auditorium, and atrium',
     gridX: 72,
     gridY: 28,
+    latitude: null,
+    longitude: null,
+    isVerifiedCoordinate: false,
+    googleMapsQuery: '',
+    isActive: true,
   },
   {
     shortCode: 'SCI',
@@ -38,6 +53,11 @@ const FALLBACK_CAMPUS_LOCATIONS = [
     description: 'Chemistry, physics, and innovation labs',
     gridX: 76,
     gridY: 58,
+    latitude: null,
+    longitude: null,
+    isVerifiedCoordinate: false,
+    googleMapsQuery: '',
+    isActive: true,
   },
   {
     shortCode: 'CAF',
@@ -45,6 +65,11 @@ const FALLBACK_CAMPUS_LOCATIONS = [
     description: 'Dining court, coffee kiosk, and outdoor patio',
     gridX: 50,
     gridY: 74,
+    latitude: null,
+    longitude: null,
+    isVerifiedCoordinate: false,
+    googleMapsQuery: '',
+    isActive: true,
   },
   {
     shortCode: 'LHC',
@@ -52,6 +77,11 @@ const FALLBACK_CAMPUS_LOCATIONS = [
     description: 'Main lecture theaters and seminar rooms',
     gridX: 18,
     gridY: 38,
+    latitude: null,
+    longitude: null,
+    isVerifiedCoordinate: false,
+    googleMapsQuery: '',
+    isActive: true,
   },
   {
     shortCode: 'SPT',
@@ -59,6 +89,11 @@ const FALLBACK_CAMPUS_LOCATIONS = [
     description: 'Gymnasium, lockers, and track field',
     gridX: 24,
     gridY: 16,
+    latitude: null,
+    longitude: null,
+    isVerifiedCoordinate: false,
+    googleMapsQuery: '',
+    isActive: true,
   },
   {
     shortCode: 'HST',
@@ -66,6 +101,11 @@ const FALLBACK_CAMPUS_LOCATIONS = [
     description: 'Residential quad and shuttle stop',
     gridX: 74,
     gridY: 82,
+    latitude: null,
+    longitude: null,
+    isVerifiedCoordinate: false,
+    googleMapsQuery: '',
+    isActive: true,
   },
 ]
 
@@ -99,6 +139,68 @@ function parseCoord(val) {
   const num = Number(val)
   if (!Number.isFinite(num) || num < 0 || num > 100) return null
   return Number(num.toFixed(2))
+}
+
+export function parseGeoPair(rawLat, rawLng) {
+  const latEmpty = rawLat === undefined || rawLat === null || rawLat === ''
+  const lngEmpty = rawLng === undefined || rawLng === null || rawLng === ''
+
+  if (latEmpty && lngEmpty) {
+    return { latitude: null, longitude: null }
+  }
+  if (latEmpty !== lngEmpty) {
+    throw new HttpError(
+      400,
+      'Provide both latitude and longitude together, or leave both empty.',
+    )
+  }
+
+  const lat = Number(rawLat)
+  const lng = Number(rawLng)
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+    throw new HttpError(400, 'Latitude must be between -90 and 90.')
+  }
+  if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+    throw new HttpError(400, 'Longitude must be between -180 and 180.')
+  }
+
+  return {
+    latitude: Number(lat.toFixed(6)),
+    longitude: Number(lng.toFixed(6)),
+  }
+}
+
+export function sanitizeItemCoordinatesForViewer(row, viewer) {
+  if (!viewer?.id) {
+    return {
+      coordinates: null,
+      latitude: null,
+      longitude: null,
+    }
+  }
+  return {
+    coordinates:
+      row.coord_x !== null && row.coord_y !== null
+        ? { x: Number(row.coord_x), y: Number(row.coord_y) }
+        : null,
+    latitude:
+      row.latitude !== undefined && row.latitude !== null
+        ? Number(row.latitude)
+        : null,
+    longitude:
+      row.longitude !== undefined && row.longitude !== null
+        ? Number(row.longitude)
+        : null,
+  }
+}
+
+function isMissingGeoColumnError(error) {
+  if (!error) return false
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    /column .* does not exist|Could not find the '.*' column/i.test(error.message || '')
+  )
 }
 
 function tableForType(type) {
@@ -172,12 +274,9 @@ async function hydrateItems(supabase, rows, type, viewer = null, includePrivateH
         brand: row.brand || '',
         tags: row.tags || [],
         building: row.building || '',
-        locationName: row.location_name || '',
+        locationName: viewer?.id ? row.location_name || '' : '',
         locationId: row.location_id || null,
-        coordinates:
-          row.coord_x !== null && row.coord_y !== null
-            ? { x: Number(row.coord_x), y: Number(row.coord_y) }
-            : null,
+        ...sanitizeItemCoordinatesForViewer(row, viewer),
         eventDate: row.event_date,
         verificationQuestion: question?.question_text || '',
         verificationQuestionId: question?.id || null,
@@ -207,7 +306,7 @@ export async function getCampusLocations() {
 
   const { data, error } = await supabase
     .from('campus_locations')
-    .select('id, short_code, name, description, grid_x, grid_y')
+    .select('*')
     .eq('is_active', true)
     .order('name', { ascending: true })
 
@@ -227,6 +326,13 @@ export async function getCampusLocations() {
       description: loc.description,
       gridX: Number(loc.grid_x),
       gridY: Number(loc.grid_y),
+      latitude:
+        loc.latitude !== undefined && loc.latitude !== null ? Number(loc.latitude) : null,
+      longitude:
+        loc.longitude !== undefined && loc.longitude !== null ? Number(loc.longitude) : null,
+      isVerifiedCoordinate: Boolean(loc.is_verified_coordinate),
+      googleMapsQuery: loc.google_maps_query || '',
+      isActive: loc.is_active !== false,
     })),
   }
 }
@@ -301,6 +407,13 @@ async function queryItemTable(supabase, type, filters, limit) {
     query = query.ilike('building', filters.building)
   }
 
+  if (filters.dateFrom) {
+    query = query.gte('event_date', filters.dateFrom)
+  }
+  if (filters.dateTo) {
+    query = query.lte('event_date', filters.dateTo)
+  }
+
   const { data, error } = await query
   if (error) {
     throw new HttpError(500, `Failed to query ${type} items: ${error.message}`)
@@ -348,7 +461,11 @@ export async function listItems(filters = {}, viewer = null) {
     })
   }
 
-  items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+  if (filters.sort === 'oldest') {
+    items.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
+  } else {
+    items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+  }
   return items.slice(0, limit)
 }
 
@@ -408,11 +525,12 @@ export async function createItem(body, file, user) {
   let locationId = null
   let coordX = parseCoord(body.coordX)
   let coordY = parseCoord(body.coordY)
+  let { latitude, longitude } = parseGeoPair(body.latitude, body.longitude)
 
   if (building) {
     const { data: loc } = await supabase
       .from('campus_locations')
-      .select('id, grid_x, grid_y')
+      .select('*')
       .ilike('name', building)
       .maybeSingle()
 
@@ -420,10 +538,16 @@ export async function createItem(body, file, user) {
       locationId = loc.id
       if (coordX === null) coordX = Number(loc.grid_x)
       if (coordY === null) coordY = Number(loc.grid_y)
+      if (latitude === null && loc.latitude !== undefined && loc.latitude !== null) {
+        latitude = Number(loc.latitude)
+      }
+      if (longitude === null && loc.longitude !== undefined && loc.longitude !== null) {
+        longitude = Number(loc.longitude)
+      }
     }
   }
 
-  const insertPayload = {
+  const basePayload = {
     reporter_id: user.id,
     location_id: locationId,
     title: title.slice(0, 120),
@@ -440,11 +564,26 @@ export async function createItem(body, file, user) {
     status: 'open',
   }
 
-  const { data: createdRow, error: insertError } = await supabase
+  const insertPayload =
+    latitude !== null && longitude !== null
+      ? { ...basePayload, latitude, longitude }
+      : basePayload
+
+  let { data: createdRow, error: insertError } = await supabase
     .from(tableForType(type))
     .insert(insertPayload)
     .select()
     .single()
+
+  if (insertError && isMissingGeoColumnError(insertError)) {
+    const retry = await supabase
+      .from(tableForType(type))
+      .insert(basePayload)
+      .select()
+      .single()
+    createdRow = retry.data
+    insertError = retry.error
+  }
 
   if (insertError) {
     throw new HttpError(500, `Failed to save item report: ${insertError.message}`)
@@ -462,7 +601,7 @@ export async function createItem(body, file, user) {
   const questionText = String(body.verificationQuestion || '').trim().slice(0, 300)
   const expectedAnswerHint = String(body.expectedAnswerHint || '').trim().slice(0, 300)
   if (questionText) {
-    await supabase.from('verification_questions').insert({
+    const { error: vqError } = await supabase.from('verification_questions').insert({
       item_type: type,
       lost_item_id: type === 'lost' ? createdRow.id : null,
       found_item_id: type === 'found' ? createdRow.id : null,
@@ -470,6 +609,10 @@ export async function createItem(body, file, user) {
       expected_answer_hint: expectedAnswerHint,
       created_by: user.id,
     })
+
+    if (vqError) {
+      throw new HttpError(500, `Failed to save verification question: ${vqError.message}`)
+    }
   }
 
   const createdItem = await getItemById(createdRow.id, user, { type })
@@ -510,15 +653,46 @@ export async function updateItem(id, updates, user) {
   if (updates.category && ITEM_CATEGORIES.includes(updates.category)) {
     allowedUpdates.category = updates.category
   }
+  if (typeof updates.color === 'string') {
+    allowedUpdates.color = updates.color.trim().slice(0, 50)
+  }
+  if (typeof updates.brand === 'string') {
+    allowedUpdates.brand = updates.brand.trim().slice(0, 60)
+  }
+  if (updates.tags !== undefined) {
+    allowedUpdates.tags = parseTags(updates.tags)
+  }
   if (typeof updates.locationName === 'string') {
     allowedUpdates.location_name = updates.locationName.trim().slice(0, 120)
   }
   if (typeof updates.building === 'string') {
     allowedUpdates.building = updates.building.trim().slice(0, 80)
   }
+  if (typeof updates.eventDate === 'string' && updates.eventDate.trim()) {
+    allowedUpdates.event_date = updates.eventDate.trim().slice(0, 20)
+  }
+
+  const hasGeoInput =
+    updates.latitude !== undefined || updates.longitude !== undefined
+  let geoUpdates = { ...allowedUpdates }
+  if (hasGeoInput) {
+    const { latitude: parsedLat, longitude: parsedLng } = parseGeoPair(
+      updates.latitude,
+      updates.longitude,
+    )
+    geoUpdates = {
+      ...allowedUpdates,
+      latitude: parsedLat,
+      longitude: parsedLng,
+    }
+  }
 
   const table = tableForType(existing.type)
-  const { error } = await supabase.from(table).update(allowedUpdates).eq('id', id)
+  let { error } = await supabase.from(table).update(geoUpdates).eq('id', id)
+  if (error && isMissingGeoColumnError(error)) {
+    const retry = await supabase.from(table).update(allowedUpdates).eq('id', id)
+    error = retry.error
+  }
   if (error) {
     throw new HttpError(500, `Failed to update item: ${error.message}`)
   }

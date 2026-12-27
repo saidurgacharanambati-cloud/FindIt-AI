@@ -2,6 +2,7 @@ import { HttpError, asyncHandler } from '../middleware/error.middleware.js'
 import {
   analyzeItemWithGemini,
   evaluateClaimWithGemini,
+  listAiMatchesForUser,
   rankItemMatches,
 } from '../services/ai.service.js'
 import { getClaimById, saveClaimAiAssessment } from '../services/claims.service.js'
@@ -76,7 +77,7 @@ export const matchItem = asyncHandler(async (req, res) => {
 })
 
 export const verifyClaimWithAI = asyncHandler(async (req, res) => {
-  const claim = await getClaimById(req.params.claimId)
+  const claim = await getClaimById(req.params.claimId, req.user)
   if (claim.ownerId !== req.user.id && req.user.role !== 'admin') {
     throw new HttpError(403, 'Only the item reporter or an administrator can run AI claim verification.')
   }
@@ -92,4 +93,9 @@ export const verifyClaimWithAI = asyncHandler(async (req, res) => {
     claimId: claim.id,
     assessment,
   })
+})
+
+export const getMyMatches = asyncHandler(async (req, res) => {
+  const matches = await listAiMatchesForUser(req.user)
+  res.status(200).json({ matches })
 })

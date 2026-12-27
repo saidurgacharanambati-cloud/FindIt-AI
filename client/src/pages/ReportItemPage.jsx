@@ -1,45 +1,73 @@
-import { ImagePlus, Loader2, MapPin, Sparkles, Upload } from 'lucide-react'
+import {
+  ExternalLink,
+  ImagePlus,
+  Loader2,
+  MapPin,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import ConfigNotice from '../components/ConfigNotice'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import CampusMapView from '../components/map/CampusMapView'
 import { CAMPUS_ZONES, ITEM_CATEGORIES } from '../constants/campus'
 import { useAuth } from '../context/useAuth'
-import { analyzeItemWithAI, createItem } from '../services/api'
+import { useToast } from '../context/useToast'
+import { analyzeItemWithAI, createItem, fetchLocations } from '../services/api'
 import { compressImageFile } from '../utils/imageCompression'
+import { buildGoogleMapsSearchUrl, hasGeoCoordinates } from '../utils/mapHelpers'
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 function ReportItemPage() {
-  const { user, supabaseReady } = useAuth()
+  const { user } = useAuth()
+  const { pushToast } = useToast()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
 
   const initialType = searchParams.get('type') === 'found' ? 'found' : 'lost'
 
+  const [zones, setZones] = useState(CAMPUS_ZONES)
   const [type, setType] = useState(initialType)
   const [imageFile, setImageFile] = useState(null)
   const [imagePreview, setImagePreview] = useState('')
+  const [dragActive, setDragActive] = useState(false)
+
   const [title, setTitle] = useState('')
   const [category, setCategory] = useState('Electronics')
   const [color, setColor] = useState('')
   const [brand, setBrand] = useState('')
   const [tags, setTags] = useState('')
   const [building, setBuilding] = useState(CAMPUS_ZONES[0].name)
-  const [coordinates, setCoordinates] = useState({
-    x: CAMPUS_ZONES[0].gridX,
-    y: CAMPUS_ZONES[0].gridY,
-  })
   const [locationName, setLocationName] = useState('')
   const [eventDate, setEventDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [pickedGeo, setPickedGeo] = useState(null)
   const [description, setDescription] = useState('')
   const [verificationQuestion, setVerificationQuestion] = useState('')
   const [expectedAnswerHint, setExpectedAnswerHint] = useState('')
 
   const [aiLoading, setAiLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState(0)
   const [error, setError] = useState('')
   const [aiStatus, setAiStatus] = useState('')
+
+  useEffect(() => {
+    fetchLocations()
+      .then((list) => {
+        if (list.length > 0) {
+          setZones(list)
+          setBuilding(list[0].name)
+          if (hasGeoCoordinates(list[0])) {
+            setPickedGeo({ latitude: list[0].latitude, longitude: list[0].longitude })
+          }
+        }
+      })
+      .catch(() => {})
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -49,28 +77,8 @@ function ReportItemPage() {
     }
   }, [imagePreview])
 
-  const handleZoneChange = (zoneName) => {
-    setBuilding(zoneName)
-    const zone = CAMPUS_ZONES.find((z) => z.name === zoneName)
-    if (zone) {
-      setCoordinates({ x: zone.gridX, y: zone.gridY })
-    }
-  }
-
-  const handleMapClick = (e) => {
-    const rect = e.currentTarget.getBoundingClientRect()
-    const x = Math.max(2, Math.min(98, ((e.clientX - rect.left) / rect.width) * 100))
-    const y = Math.max(2, Math.min(98, ((e.clientY - rect.top) / rect.height) * 100))
-    setCoordinates({
-      x: Number(x.toFixed(2)),
-      y: Number(y.toFixed(2)),
-    })
-  }
-
-  const handleImageChange = async (e) => {
-    const file = e.target.files?.[0]
+  const processSelectedFile = async (file) => {
     if (!file) return
-
     if (!ALLOWED_TYPES.has(file.type)) {
       setError('Please upload a JPEG, PNG, WebP, or GIF image.')
       return
@@ -81,15 +89,42 @@ function ReportItemPage() {
     }
 
     setError('')
+    setAiStatus('')
     const compressed = await compressImageFile(file)
     setImageFile(compressed)
     setImagePreview(URL.createObjectURL(compressed))
+  }
+
+  const handleImageChange = async (e) => {
+    await processSelectedFile(e.target.files?.[0])
+    e.target.value = ''
+  }
+
+  const handleDrop = async (e) => {
+    e.preventDefault()
+    setDragActive(false)
+    await processSelectedFile(e.dataTransfer.files?.[0])
+  }
+
+  const handleRemoveImage = () => {
+    setImageFile(null)
+    setImagePreview('')
     setAiStatus('')
+  }
+
+  const handleZoneChange = (zoneName) => {
+    setBuilding(zoneName)
+    const zone = zones.find((z) => z.name === zoneName)
+    if (zone && hasGeoCoordinates(zone)) {
+      setPickedGeo({ latitude: zone.latitude, longitude: zone.longitude })
+    } else {
+      setPickedGeo(null)
+    }
   }
 
   const handleAiAnalyze = async () => {
     if (!imageFile && !description.trim()) {
-      setError('Upload an image or enter brief notes first so Gemini AI can analyze the item.')
+      setError('Upload a photo or enter brief notes first so Gemini AI can analyze the item.')
       return
     }
 
@@ -113,11 +148,16 @@ function ReportItemPage() {
         setVerificationQuestion(analysis.verificationQuestion)
       }
 
-      setAiStatus('Gemini AI extracted item attributes and suggested tags.')
+      setAiStatus('Gemini AI extracted item suggestions. Review and edit any field before submitting.')
+      pushToast({
+        type: 'success',
+        title: 'AI Suggestions Ready',
+        message: 'Review the pre-filled details before publishing your report.',
+      })
     } catch (err) {
       setError(
         err.response?.data?.error ||
-          'Gemini AI analysis failed. Ensure GEMINI_API_KEY and Supabase Auth are configured.',
+          'Gemini AI analysis is temporarily unavailable. You can still enter details manually.',
       )
     } finally {
       setAiLoading(false)
@@ -126,15 +166,14 @@ function ReportItemPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (!user) {
-      setError('Please sign in first to submit a report.')
-      return
-    }
+    if (!user || submitting) return
 
     setError('')
     setSubmitting(true)
+    setUploadProgress(25)
 
     try {
+      const zone = zones.find((z) => z.name === building)
       const formData = new FormData()
       formData.append('type', type)
       formData.append('title', title)
@@ -152,375 +191,438 @@ function ReportItemPage() {
       if (expectedAnswerHint.trim()) {
         formData.append('expectedAnswerHint', expectedAnswerHint.trim())
       }
-      if (coordinates) {
-        formData.append('coordX', String(coordinates.x))
-        formData.append('coordY', String(coordinates.y))
+      if (zone) {
+        formData.append('coordX', String(zone.gridX))
+        formData.append('coordY', String(zone.gridY))
+      }
+      if (hasGeoCoordinates(pickedGeo)) {
+        formData.append('latitude', String(pickedGeo.latitude))
+        formData.append('longitude', String(pickedGeo.longitude))
       }
       if (imageFile) {
         formData.append('image', imageFile)
       }
 
+      setUploadProgress(65)
       const result = await createItem(formData)
+      setUploadProgress(100)
+      pushToast({
+        type: 'success',
+        title: 'Report Published',
+        message:
+          result.initialMatches?.length > 0
+            ? `Found ${result.initialMatches.length} potential AI match suggestion(s).`
+            : 'Your campus report is now active.',
+      })
       navigate(`/items/${result.item.id}`, {
         state: { initialMatches: result.initialMatches || [] },
       })
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to publish report.')
+      setUploadProgress(0)
     } finally {
       setSubmitting(false)
     }
   }
 
+  const activeZone = zones.find((z) => z.name === building)
+  const gmapsLink = buildGoogleMapsSearchUrl({
+    latitude: pickedGeo?.latitude ?? activeZone?.latitude,
+    longitude: pickedGeo?.longitude ?? activeZone?.longitude,
+    query: activeZone?.googleMapsQuery || building,
+  })
+
   return (
-    <div className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
-      <h1 className="text-2xl font-bold text-white sm:text-3xl">
-        Report a {type === 'lost' ? 'Lost' : 'Found'} Item
-      </h1>
-      <p className="mt-1 text-sm text-slate-400">
-        Upload a photo or write quick notes—Gemini AI can auto-fill the details.
-      </p>
+    <div className="mx-auto max-w-4xl space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
+          Report a {type === 'lost' ? 'Lost' : 'Found'} Campus Item
+        </h1>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+          Complete the guided sections below. Optional Gemini AI assistance can suggest
+          tags, category, and verification prompts from your photo or notes.
+        </p>
+      </div>
 
-      {!user && (
-        <div className="mt-5">
-          <ConfigNotice
-            title={supabaseReady ? 'Sign In Required' : 'Supabase Auth Setup Needed'}
-            message={
-              supabaseReady
-                ? 'Please sign in before publishing a lost or found report.'
-                : 'Configure Supabase keys in client/.env and server/.env to enable authenticated submissions.'
-            }
-          />
-          {supabaseReady && (
-            <Link
-              to="/auth"
-              className="mt-3 inline-block rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500"
+      <form onSubmit={handleSubmit} className="space-y-6">
+        {/* Section 1: Report Type */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 sm:p-6">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+            1. Report Type
+          </h2>
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => setType('lost')}
+              className={`rounded-xl border py-3 text-sm font-semibold transition ${
+                type === 'lost'
+                  ? 'border-rose-500 bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-200'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400'
+              }`}
             >
-              Go to Sign In
-            </Link>
-          )}
-        </div>
-      )}
+              I Lost Something
+            </button>
+            <button
+              type="button"
+              onClick={() => setType('found')}
+              className={`rounded-xl border py-3 text-sm font-semibold transition ${
+                type === 'found'
+                  ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-200'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400'
+              }`}
+            >
+              I Found Something
+            </button>
+          </div>
+        </section>
 
-      <form
-        onSubmit={handleSubmit}
-        className="mt-6 space-y-6 rounded-3xl border border-slate-800 bg-slate-900/70 p-6 sm:p-8"
-      >
-        {/* Type Toggle */}
-        <div className="grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={() => setType('lost')}
-            className={`rounded-xl border py-3 text-sm font-semibold transition ${
-              type === 'lost'
-                ? 'border-rose-500 bg-rose-500/20 text-rose-200'
-                : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
+        {/* Section 2: Image Upload & Gemini AI Assistance */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 sm:p-6">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+            2. Item Photograph &amp; Gemini AI Analysis
+          </h2>
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault()
+              setDragActive(true)
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={handleDrop}
+            className={`mt-3 rounded-2xl border-2 border-dashed p-5 transition ${
+              dragActive
+                ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-500/10'
+                : 'border-slate-300 bg-slate-50/70 dark:border-slate-700 dark:bg-slate-950/60'
             }`}
           >
-            I Lost Something
-          </button>
-          <button
-            type="button"
-            onClick={() => setType('found')}
-            className={`rounded-xl border py-3 text-sm font-semibold transition ${
-              type === 'found'
-                ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
-                : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
-            }`}
-          >
-            I Found Something
-          </button>
-        </div>
-
-        {/* Image Upload & AI Autofill */}
-        <div className="rounded-2xl border border-slate-800 bg-slate-950/70 p-4">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-            <label className="flex h-36 w-full shrink-0 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-xl border border-dashed border-slate-700 bg-slate-900/60 text-center transition hover:border-indigo-500 sm:w-44">
-              {imagePreview ? (
-                <img
-                  src={imagePreview}
-                  alt="Preview"
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="px-3 text-xs text-slate-400">
-                  <ImagePlus className="mx-auto mb-2 h-6 w-6 text-indigo-400" />
-                  Click to upload photo (auto-compressed, max 5 MB)
-                </div>
-              )}
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp,image/gif"
-                onChange={handleImageChange}
-                className="hidden"
-              />
-            </label>
-
-            <div className="flex-1 space-y-2">
-              <h2 className="text-sm font-semibold text-white">
-                Gemini AI Smart Auto-Fill
-              </h2>
-              <p className="text-xs leading-relaxed text-slate-400">
-                Let Gemini Vision inspect the photo or your brief notes to
-                generate the title, category, color, tags, and description.
-              </p>
-              <button
-                type="button"
-                onClick={handleAiAnalyze}
-                disabled={aiLoading || !user}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {aiLoading ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+              <div className="relative h-40 w-full shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 sm:w-48">
+                {imagePreview ? (
+                  <img
+                    src={imagePreview}
+                    alt="Selected item preview"
+                    className="h-full w-full object-cover"
+                  />
                 ) : (
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <label className="flex h-full w-full cursor-pointer flex-col items-center justify-center px-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                    <ImagePlus className="mb-2 h-7 w-7 text-indigo-600 dark:text-indigo-400" />
+                    <span>Drag &amp; drop or choose photo (JPEG, PNG, WebP, GIF, max 5 MB)</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      onChange={handleImageChange}
+                      className="hidden"
+                    />
+                  </label>
                 )}
-                {aiLoading ? 'Analyzing with Gemini...' : 'Auto-Fill with Gemini AI'}
-              </button>
-              {aiStatus && (
-                <p className="text-xs text-emerald-400">{aiStatus}</p>
-              )}
+              </div>
+
+              <div className="flex-1 space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {imagePreview ? 'Replace Photo' : 'Choose Photo'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      onChange={handleImageChange}
+                      className="hidden"
+                    />
+                  </label>
+                  {imagePreview && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveImage}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Remove
+                    </button>
+                  )}
+                </div>
+
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Gemini Vision extracts object type, color, brand, and tags into editable
+                  fields below. Avoid uploading sensitive student ID numbers or personal
+                  contact info.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={handleAiAnalyze}
+                  disabled={aiLoading}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {aiLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  {aiLoading ? 'Analyzing with Gemini...' : 'Analyze Photo / Notes with AI'}
+                </button>
+
+                {aiStatus && (
+                  <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    {aiStatus}
+                  </p>
+                )}
+              </div>
             </div>
           </div>
-        </div>
+        </section>
 
         {error && (
-          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
-            {error}
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+          >
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
           </div>
         )}
 
-        {/* Item Fields */}
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="sm:col-span-2">
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Item Title *
-            </label>
-            <input
-              type="text"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g., Space Gray MacBook Air 13-inch"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
+        {/* Section 3: Item Details */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 sm:p-6">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+            3. Item Details
+          </h2>
 
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Category
-            </label>
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
-            >
-              {ITEM_CATEGORIES.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-          </div>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Item Title *
+              </label>
+              <input
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g., Space Gray Laptop Sleeve or Insulated Blue Bottle"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
 
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Date {type === 'lost' ? 'Lost' : 'Found'}
-            </label>
-            <input
-              type="date"
-              value={eventDate}
-              onChange={(e) => setEventDate(e.target.value)}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Primary Color
-            </label>
-            <input
-              type="text"
-              value={color}
-              onChange={(e) => setColor(e.target.value)}
-              placeholder="e.g., Black, Navy Blue"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Brand / Model
-            </label>
-            <input
-              type="text"
-              value={brand}
-              onChange={(e) => setBrand(e.target.value)}
-              placeholder="e.g., Apple, Hydro Flask, Casio"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Campus Building / Zone
-            </label>
-            <div className="relative">
-              <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Category
+              </label>
               <select
-                value={building}
-                onChange={(e) => handleZoneChange(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2.5 pl-9 pr-3 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               >
-                {CAMPUS_ZONES.map((zone) => (
-                  <option key={zone.name} value={zone.name}>
-                    {zone.name}
+                {ITEM_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
                   </option>
                 ))}
               </select>
             </div>
-          </div>
 
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Exact Spot
-            </label>
-            <input
-              type="text"
-              value={locationName}
-              onChange={(e) => setLocationName(e.target.value)}
-              placeholder="e.g., 2nd floor silent study desk"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-
-          {/* Interactive Custom Campus Pin Picker */}
-          <div className="sm:col-span-2 rounded-2xl border border-slate-800 bg-slate-950/60 p-3.5">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Click map to adjust exact campus pin (or select zone)</span>
-              <span className="font-mono text-[11px] text-indigo-300">
-                X: {coordinates.x}% • Y: {coordinates.y}%
-              </span>
-            </div>
-
-            <div
-              onClick={handleMapClick}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') handleZoneChange(building)
-              }}
-              className="relative mt-2.5 h-36 w-full cursor-crosshair overflow-hidden rounded-xl border border-slate-800 bg-slate-950"
-              style={{
-                backgroundImage: 'radial-gradient(rgba(99,102,241,0.22) 1px, transparent 1px)',
-                backgroundSize: '18px 18px',
-              }}
-            >
-              {CAMPUS_ZONES.map((zone) => (
-                <span
-                  key={zone.shortCode}
-                  style={{ left: `${zone.gridX}%`, top: `${zone.gridY}%` }}
-                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-400"
-                >
-                  {zone.shortCode}
-                </span>
-              ))}
-              <span
-                style={{ left: `${coordinates.x}%`, top: `${coordinates.y}%` }}
-                className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white p-1.5 shadow-lg ${
-                  type === 'lost' ? 'bg-rose-500' : 'bg-emerald-500'
-                }`}
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Date {type === 'lost' ? 'Lost' : 'Found'}
+              </label>
+              <input
+                type="date"
+                value={eventDate}
+                onChange={(e) => setEventDate(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
             </div>
 
-            <div className="mt-2.5 flex flex-wrap gap-1.5">
-              {CAMPUS_ZONES.map((zone) => (
-                <button
-                  key={zone.name}
-                  type="button"
-                  onClick={() => handleZoneChange(zone.name)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                    building === zone.name
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
-                  }`}
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Primary Color
+              </label>
+              <input
+                type="text"
+                value={color}
+                onChange={(e) => setColor(e.target.value)}
+                placeholder="e.g., Navy Blue, Silver"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Brand / Model
+              </label>
+              <input
+                type="text"
+                value={brand}
+                onChange={(e) => setBrand(e.target.value)}
+                placeholder="e.g., Apple, Hydro Flask, Casio"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Description / Additional Notes *
+              </label>
+              <textarea
+                required
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Describe visible traits, scratches, stickers, or accessories (avoid personal phone/ID numbers)..."
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Search Tags (comma-separated)
+              </label>
+              <input
+                type="text"
+                value={tags}
+                onChange={(e) => setTags(e.target.value)}
+                placeholder="bottle, insulated, blue, library"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Section 4: Campus Location & Geographical Pin */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              4. Campus Location
+            </h2>
+            {gmapsLink && (
+              <a
+                href={gmapsLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Check area on Google Maps
+              </a>
+            )}
+          </div>
+
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Campus Building / Zone
+              </label>
+              <div className="relative">
+                <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <select
+                  value={building}
+                  onChange={(e) => handleZoneChange(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                 >
-                  {zone.shortCode} • {zone.name}
-                </button>
-              ))}
+                  {zones.map((zone) => (
+                    <option key={zone.shortCode || zone.name} value={zone.name}>
+                      {zone.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                General Area Note
+              </label>
+              <input
+                type="text"
+                value={locationName}
+                onChange={(e) => setLocationName(e.target.value)}
+                placeholder="e.g., 2nd floor study lobby or front desk"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
             </div>
           </div>
 
-          <div className="sm:col-span-2">
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Description *
-            </label>
-            <textarea
-              required
-              rows={3}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Describe identifying marks, stickers, case details, or contents..."
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
+          <div className="mt-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span>Click the geographical map below to optionally refine the general area pin.</span>
+              {hasGeoCoordinates(pickedGeo) && (
+                <span className="font-mono text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                  {pickedGeo.latitude}, {pickedGeo.longitude}
+                </span>
+              )}
+            </div>
+            <CampusMapView
+              zones={zones}
+              selectedZoneName={building}
+              pickerMode
+              pickedCoords={pickedGeo}
+              onPickCoords={setPickedGeo}
+              heightClass="h-56"
             />
           </div>
+        </section>
 
-          <div className="sm:col-span-2">
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Search Tags (comma-separated)
-            </label>
-            <input
-              type="text"
-              value={tags}
-              onChange={(e) => setTags(e.target.value)}
-              placeholder="laptop, silver, sticker, charger"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
+        {/* Section 5: Ownership Verification (Found items) */}
+        {type === 'found' && (
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 sm:p-6">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              5. Ownership Verification Question (Optional)
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              The question is shown to claimants; the private expected answer hint is never
+              exposed publicly and only helps you and advisory AI review claims.
+            </p>
 
-          {type === 'found' && (
-            <>
-              <div className="sm:col-span-2">
-                <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Ownership Verification Question (optional)
+            <div className="mt-4 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Verification Question
                 </label>
                 <input
                   type="text"
                   value={verificationQuestion}
                   onChange={(e) => setVerificationQuestion(e.target.value)}
-                  placeholder="e.g., What sticker is on the inside cover or what is the lock-screen wallpaper?"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                  placeholder="e.g., What sticker or engraving is on the bottom?"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                 />
               </div>
 
               {verificationQuestion.trim() && (
-                <div className="sm:col-span-2">
-                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                    Private Expected Answer Hint (hidden from claimants)
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Private Expected Answer Hint
                   </label>
                   <input
                     type="text"
                     value={expectedAnswerHint}
                     onChange={(e) => setExpectedAnswerHint(e.target.value)}
-                    placeholder="e.g., Blue astronaut sticker inside left corner"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                    placeholder="e.g., White astronaut sticker near the base"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                   />
                 </div>
               )}
-            </>
-          )}
-        </div>
+            </div>
+          </section>
+        )}
+
+        {uploadProgress > 0 && uploadProgress < 100 && (
+          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+            <div
+              className="h-full bg-indigo-600 transition-all duration-300"
+              style={{ width: `${uploadProgress}%` }}
+            />
+          </div>
+        )}
 
         <button
           type="submit"
-          disabled={submitting || !user}
-          className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+          disabled={submitting}
+          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {submitting ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
             <Upload className="h-4 w-4" />
           )}
-          {submitting ? 'Publishing & Scanning Matches...' : 'Publish Report'}
+          {submitting ? 'Publishing & Running AI Scan...' : 'Publish Campus Report'}
         </button>
       </form>
     </div>

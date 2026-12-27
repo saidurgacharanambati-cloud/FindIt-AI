@@ -9,6 +9,7 @@ import {
   notificationAgent,
   ownershipVerificationAgent,
   rankItemMatches,
+  runGeminiGenerate,
 } from '../src/services/ai.service.js'
 
 describe('AI Service & Multi-Agent Pipeline', () => {
@@ -87,6 +88,85 @@ describe('AI Service & Multi-Agent Pipeline', () => {
           claim: { verificationAnswer: 'Student ID inside', message: 'Lost near union' },
         }),
       (err) => err.statusCode === 503 && /GEMINI_API_KEY/i.test(err.message),
+    )
+  })
+
+  it('runGeminiGenerate maps upstream 429 quota errors to HttpError 429 without retrying', async () => {
+    let calls = 0
+    const mockClient = {
+      models: {
+        generateContent: async () => {
+          calls += 1
+          const err = new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}')
+          err.status = 429
+          throw err
+        },
+      },
+    }
+
+    await assert.rejects(
+      () => runGeminiGenerate(mockClient, {}, { maxRetries: 2, baseDelayMs: 0 }),
+      (err) => err.statusCode === 429 && /quota|rate limit/i.test(err.message),
+    )
+    assert.equal(calls, 1)
+  })
+
+  it('runGeminiGenerate retries transient 503 errors with bounded backoff and succeeds if recovered', async () => {
+    let calls = 0
+    const mockClient = {
+      models: {
+        generateContent: async () => {
+          calls += 1
+          if (calls < 3) {
+            const err = new Error('{"error":{"code":503,"status":"UNAVAILABLE"}}')
+            err.status = 503
+            throw err
+          }
+          return { text: '{"ok":true}' }
+        },
+      },
+    }
+
+    const res = await runGeminiGenerate(mockClient, {}, { maxRetries: 2, baseDelayMs: 1 })
+    assert.equal(res.text, '{"ok":true}')
+    assert.equal(calls, 3)
+  })
+
+  it('runGeminiGenerate maps upstream 503 unavailable errors to HttpError 503 after max retries without leaking raw payload', async () => {
+    let calls = 0
+    const mockClient = {
+      models: {
+        generateContent: async () => {
+          calls += 1
+          const err = new Error('{"error":{"code":503,"status":"UNAVAILABLE","secret":"should-not-leak"}}')
+          err.status = 503
+          throw err
+        },
+      },
+    }
+
+    await assert.rejects(
+      () => runGeminiGenerate(mockClient, {}, { maxRetries: 2, baseDelayMs: 0 }),
+      (err) =>
+        err.statusCode === 503 &&
+        /temporarily unavailable/i.test(err.message) &&
+        !err.message.includes('should-not-leak'),
+    )
+    assert.equal(calls, 3)
+  })
+
+  it('runGeminiGenerate maps unexpected upstream errors to HttpError 502', async () => {
+    const mockClient = {
+      models: {
+        generateContent: async () => {
+          throw new Error('Malformed upstream socket reset')
+        },
+      },
+    }
+
+    await assert.rejects(
+      () => runGeminiGenerate(mockClient, {}, { maxRetries: 2, baseDelayMs: 0 }),
+      (err) => err.statusCode === 502 && /failed unexpectedly/i.test(err.message),
     )
   })
 })

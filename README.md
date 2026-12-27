@@ -1,41 +1,56 @@
 # FindIt AI
 
-AI-powered Lost & Found platform for a college campus, built on a **zero-cost stack** using React, Express, **Supabase** (Auth, PostgreSQL, Storage, Realtime), and **Google Gemini API** (`@google/genai`).
+AI-powered campus Lost & Found platform built on a **zero-cost stack** using React, Express, **Supabase** (Auth, PostgreSQL, Storage, Realtime), **Leaflet + OpenStreetMap**, and **Google Gemini API** (`@google/genai`).
 
 ## Monorepo Structure
 
 ```text
 FindIt-AI/
-├── client/                  # React + Vite + Tailwind CSS frontend
+├── client/                  # React + Vite + Tailwind CSS v4 frontend
 ├── server/                  # Node.js + Express.js REST API backend (ES modules)
 ├── supabase/
-│   └── migrations/          # PostgreSQL schema, RLS policies, storage bucket, seed data
+│   └── migrations/          # Additive PostgreSQL schema, RLS, storage, seed, and GRANT files
 ├── .gitignore
 └── README.md
 ```
 
-## Tech Stack
+## Tech Stack & Zero-Cost Architecture
 
-- **Frontend:** React, Vite, Tailwind CSS, React Router, Axios, Lucide React, `@supabase/supabase-js`
+- **Frontend:** React 19, Vite, Tailwind CSS (Light & Dark themes), React Router, Axios, Lucide React, `@supabase/supabase-js`, `leaflet`, `react-leaflet`
 - **Backend:** Node.js, Express.js (ES modules), Multer, `@supabase/supabase-js`, `@google/genai`
 - **Supabase Ecosystem (Free Plan):**
-  - Supabase Authentication (Email/Password + Google OAuth)
-  - Supabase PostgreSQL with Row Level Security (RLS)
-  - Supabase Private Storage (`item-images` bucket with signed URLs)
-  - Supabase Realtime (live persistent in-app notifications)
-- **AI Engine:** Google Gemini API (`@google/genai`) multi-agent pipeline (Image Analysis, Description Analysis, Semantic Matching, Ownership Verification, Notification Orchestration)
-- **Interactive Map:** Custom SVG/CSS Interactive Campus Map (zero billing required)
+  - Supabase Authentication (Email/Password registration, email confirmation, password recovery)
+  - Supabase PostgreSQL with Row Level Security (RLS) & explicit least-privilege `GRANT`s
+  - Supabase Private Storage (`item-images` bucket with 5 MB limit and signed URLs)
+  - Supabase Realtime (live user-scoped notifications)
+- **AI Engine:** Google Gemini API (`@google/genai`) multi-agent pipeline (Image Analysis, Description Analysis, Semantic Matching with heuristic fallback, Advisory Ownership Verification, Notification Agent)
+- **Interactive Campus Map:** Leaflet + OpenStreetMap (`https://tile.openstreetmap.org/{z}/{x}/{y}.png`) with official zero-cost Google Maps URL integration (`api=1` search and directions links)
 - **Deployment:** Independent frontend and backend deployments on Vercel
 
-## Prerequisites
+## Application Architecture & Routes
 
-- Node.js 20+ (tested on Node.js 24)
-- npm 10+
-- A free Supabase project and Google Gemini API key
+### Public Website (Unauthenticated)
+- `/` — Marketing landing page (Hero, Problem & Solution, Features, How It Works, Student & Institution Benefits, FAQ, Footer)
+- `/privacy`, `/terms` — Privacy Policy and Terms of Use
+- `/login`, `/register`, `/forgot-password`, `/reset-password`, `/auth/callback` — Dedicated Supabase authentication, email confirmation, and password recovery flows
+
+### Authenticated Workspace (`AppShell` + `ProtectedRoute`)
+- `/dashboard` — Personalized student overview, real DB-derived metrics, recent matches, claims, and alerts
+- `/explore` — Search, filter (type, category, location, date range, status), sort, grid/list toggle, and pagination
+- `/map` — Interactive Leaflet + OpenStreetMap campus map with red lost / green found markers, building markers, optional explicit browser geolocation, and Google Maps links
+- `/report` — Guided lost/found reporting form with drag-and-drop image upload, compression, Gemini AI auto-fill, verification prompts, and map pin picker
+- `/my-reports` — Manage own lost & found listings (view, edit, resolve/reopen, delete with confirmation)
+- `/ai-matches` — Side-by-side AI match comparison and manual scan trigger
+- `/claims` — Incoming & outgoing ownership claims, advisory AI verification, and human-approved handover workflow
+- `/notifications` — Realtime alert center with filter and mark-all-read
+- `/profile` — Personal profile details, read-only role badge, and personal activity metrics
+- `/settings` — Light/dark theme switcher, Supabase Auth password change, and notification preferences
+- `/items/:id` — Full item inspection, editing, AI scanning, Google Maps links, and verification claim submission
+- `/admin` (`AdminRoute`) — Admin-only governance console (overview analytics, user role management, report & claim moderation, recovery records, campus map coordinate editor, activity logs)
 
 ## Environment Setup
 
-Copy the example environment files and populate them locally (never commit `.env` files):
+Copy the example environment files locally (never commit `.env` files):
 
 ### Frontend (`client/.env`)
 
@@ -58,72 +73,63 @@ GEMINI_API_KEY=your_gemini_api_key
 GEMINI_MODEL=gemini-2.5-flash
 ```
 
-> **Security note:** Never place `GEMINI_API_KEY` or `SUPABASE_SECRET_KEY` in `client/.env` or any `VITE_*` variable.
+> **Security note:** Never place `GEMINI_API_KEY` or `SUPABASE_SECRET_KEY` in `client/.env` or any `VITE_*` variable. Both `.env` files are excluded by `.gitignore`.
 
-## Database & Storage Setup (Supabase)
+## Supabase Setup & Migrations
 
-Apply the SQL migrations inside `supabase/migrations/` in order via the Supabase SQL Editor or Supabase CLI (`supabase db push`) once your project is linked:
+### 1. Apply SQL Migrations in Order
+Run inside your Supabase SQL Editor (after reviewing):
+1. `supabase/migrations/202612150001_initial_schema.sql`
+2. `supabase/migrations/202612150002_rls_policies.sql`
+3. `supabase/migrations/202612150003_storage_buckets.sql`
+4. `supabase/migrations/202612150004_seed_campus_locations.sql`
+5. `supabase/migrations/202612150005_explicit_grants.sql`
+6. `supabase/migrations/202612270001_map_and_profile_upgrade.sql` *(additive upgrade adding `latitude`, `longitude`, `is_verified_coordinate`, `google_maps_query` on locations/items and optional student profile fields + notification preferences with explicit column `GRANT`s)*
 
-1. `202612150001_initial_schema.sql` — Relational tables (`profiles`, `campus_locations`, `lost_items`, `found_items`, `item_images`, `verification_questions`, `ai_matches`, `ownership_claims`, `verification_responses`, `notifications`, `recovery_records`, `admin_activity_logs`), indexes, and auth triggers.
-2. `202612150002_rls_policies.sql` — Row Level Security policies, private verification hint protection, role-escalation guards, and Realtime publication on `notifications`.
-3. `202612150003_storage_buckets.sql` — Private `item-images` bucket (5 MB max, JPEG/PNG/WebP/GIF) and storage RLS policies.
-4. `202612150004_seed_campus_locations.sql` — Seeds the 8 campus zones for the interactive map.
+### 2. Supabase Authentication Configuration
+In **Supabase Dashboard → Authentication → URL Configuration**:
+- Set **Site URL** to `http://localhost:5173` (or your production frontend URL).
+- Add **Redirect URLs**:
+  - `http://localhost:5173/auth/callback`
+  - `http://localhost:5173/reset-password`
+  - *(Add your deployed Vercel domain equivalents before going live.)*
+- Under **Authentication → Providers → Email**, keep email confirmation enabled if required by your project policy (the UI supports resend confirmation and `/auth/callback` link handling). For custom SMTP or higher email volume beyond Supabase's built-in email limits, configure your own SMTP in Supabase Dashboard.
+- Google OAuth stays hidden/disabled until OAuth client credentials are explicitly configured in Supabase.
+
+## Real Campus Map & Google Maps Setup
+
+- **OpenStreetMap Usage & Attribution:** The interactive map uses Leaflet with `https://tile.openstreetmap.org/{z}/{x}/{y}.png` and renders mandatory `© OpenStreetMap contributors` attribution. Do not enable tile scraping or bulk offline tile prefetching.
+- **Google Maps Links:** External **Open in Google Maps** and **Get Directions** buttons use official zero-cost `https://www.google.com/maps/search/?api=1&query=...` and `https://www.google.com/maps/dir/?api=1&destination=...` URLs.
+- **Configuring Real Campus Building Coordinates:**
+  1. Apply `supabase/migrations/202612270001_map_and_profile_upgrade.sql` in Supabase.
+  2. Sign in as an administrator and open **Admin Console → Campus Map Setup** (`/admin`).
+  3. On Google Maps, right-click each real campus building to copy its `latitude, longitude` pair, enter it into the building editor, check **Verified GPS coordinate**, and save.
 
 ## Running Locally
 
-Open two terminal windows from `FindIt-AI/`:
-
-### 1. Start the Backend (`server/`)
-
 ```bash
-cd server
+# Terminal 1: Express backend (port 5000)
+cd FindIt-AI/server
+npm install
+npm run dev
+
+# Terminal 2: React + Vite frontend (port 5173)
+cd FindIt-AI/client
 npm install
 npm run dev
 ```
 
-Verify health endpoint:
+Verify backend health:
 
 ```bash
 curl http://localhost:5000/api/health
 ```
 
-### 2. Start the Frontend (`client/`)
-
-```bash
-cd client
-npm install
-npm run dev
-```
-
-The Vite dev server runs at `http://localhost:5173` by default.
-
-## REST API Endpoints
-
-- `GET /api/health` — Server & integration status (`supabase`, `gemini` booleans)
-- `GET /api/auth/me` — Get current authenticated user profile & role (`student` / `admin`)
-- `PATCH /api/auth/me` — Update own display name (role cannot be self-modified)
-- `GET /api/items/locations` — List campus map zones
-- `GET /api/items/stats` — Campus open/lost/found/resolved recovery metrics
-- `GET /api/items` — List/filter lost & found reports
-- `GET /api/items/:id` — Fetch single item detail (with signed image URL)
-- `POST /api/items` — Create item (auth required; supports multipart image upload)
-- `PATCH /api/items/:id` — Update own item or moderate as admin
-- `DELETE /api/items/:id` — Delete own item & storage images (or moderate as admin)
-- `POST /api/ai/analyze` — Analyze item photo/notes with Gemini agents (auth required)
-- `POST /api/ai/match/:itemId` — Rank potential opposite-type matches & persist `ai_matches`
-- `POST /api/ai/verify-claim/:claimId` — Advisory AI ownership claim assessment (auth required)
-- `GET /api/claims` — List incoming & outgoing claims (auth required)
-- `POST /api/claims` — Submit ownership claim & verification response (auth required)
-- `PATCH /api/claims/:id` — Approve/reject claim & record handover in `recovery_records`
-- `GET /api/notifications` — List persistent notifications (auth required)
-- `PATCH /api/notifications/:id/read` — Mark notification read (auth required)
-- `GET /api/admin/overview` — Platform metrics & `admin_activity_logs` (admin only)
-
 ## Testing & Verification
 
 ```bash
-# Backend syntax & unit/API tests
-cd server
+# Backend syntax & automated unit/security regression suite
+cd FindIt-AI/server
 npm run check
 npm test
 
@@ -133,7 +139,7 @@ npm run lint
 npm run build
 ```
 
-## Vercel Deployment (Independent Projects)
+## Future Vercel Deployment
 
-1. **Frontend Vercel Project:** Set Root Directory to `FindIt-AI/client` (Framework Preset: Vite). Add `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, and `VITE_SUPABASE_PUBLISHABLE_KEY`. `client/vercel.json` handles SPA rewrites.
-2. **Backend Vercel Project:** Set Root Directory to `FindIt-AI/server`. Add `CLIENT_URL`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `GEMINI_API_KEY`, and `GEMINI_MODEL`. `server/vercel.json` and `server/api/index.js` expose the Express app as a Vercel serverless handler.
+1. **Frontend Project:** Root Directory `FindIt-AI/client` (Vite). Configure `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, and `VITE_SUPABASE_PUBLISHABLE_KEY`. `client/vercel.json` handles SPA routing.
+2. **Backend Project:** Root Directory `FindIt-AI/server`. Configure `CLIENT_URL`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `GEMINI_API_KEY`, and `GEMINI_MODEL`. `server/vercel.json` and `server/api/index.js` run the Express API serverlessly.

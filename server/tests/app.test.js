@@ -62,26 +62,46 @@ describe('Express REST API', () => {
   })
 
   it('returns 503 on Supabase-backed routes when env credentials are not set', async () => {
-    const [itemsRes, aiRes, matchRes, verifyRes, claimsRes, notifRes, authMeRes, adminRes] =
-      await Promise.all([
-        fetch(`${baseUrl}/api/items`),
-        fetch(`${baseUrl}/api/ai/analyze`, { method: 'POST' }),
-        fetch(`${baseUrl}/api/ai/match/sample-item-id`, { method: 'POST' }),
-        fetch(`${baseUrl}/api/ai/verify-claim/sample-id`, { method: 'POST' }),
-        fetch(`${baseUrl}/api/claims`),
-        fetch(`${baseUrl}/api/notifications`),
-        fetch(`${baseUrl}/api/auth/me`),
-        fetch(`${baseUrl}/api/admin/overview`),
-      ])
+    const [
+      itemsRes,
+      aiRes,
+      aiMatchesRes,
+      matchRes,
+      verifyRes,
+      claimsRes,
+      notifRes,
+      notifAllRes,
+      authMeRes,
+      adminRes,
+      adminRoleRes,
+      adminLocRes,
+    ] = await Promise.all([
+      fetch(`${baseUrl}/api/items`),
+      fetch(`${baseUrl}/api/ai/analyze`, { method: 'POST' }),
+      fetch(`${baseUrl}/api/ai/matches`),
+      fetch(`${baseUrl}/api/ai/match/sample-item-id`, { method: 'POST' }),
+      fetch(`${baseUrl}/api/ai/verify-claim/sample-id`, { method: 'POST' }),
+      fetch(`${baseUrl}/api/claims`),
+      fetch(`${baseUrl}/api/notifications`),
+      fetch(`${baseUrl}/api/notifications/read-all`, { method: 'PATCH' }),
+      fetch(`${baseUrl}/api/auth/me`),
+      fetch(`${baseUrl}/api/admin/overview`),
+      fetch(`${baseUrl}/api/admin/users/user-1/role`, { method: 'PATCH' }),
+      fetch(`${baseUrl}/api/admin/locations`, { method: 'POST' }),
+    ])
 
     assert.equal(itemsRes.status, 503)
     assert.equal(aiRes.status, 503)
+    assert.equal(aiMatchesRes.status, 503)
     assert.equal(matchRes.status, 503)
     assert.equal(verifyRes.status, 503)
     assert.equal(claimsRes.status, 503)
     assert.equal(notifRes.status, 503)
+    assert.equal(notifAllRes.status, 503)
     assert.equal(authMeRes.status, 503)
     assert.equal(adminRes.status, 503)
+    assert.equal(adminRoleRes.status, 503)
+    assert.equal(adminLocRes.status, 503)
   })
 
   it('returns 404 JSON for unknown routes', async () => {

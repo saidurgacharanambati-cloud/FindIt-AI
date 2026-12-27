@@ -111,3 +111,18 @@ export async function markNotificationRead(userId, notificationId) {
 
   return { id: notificationId, read: true }
 }
+
+export async function markAllNotificationsRead(userId) {
+  const supabase = requireSupabase()
+  const { error } = await supabase
+    .from('notifications')
+    .update({ read: true })
+    .eq('user_id', userId)
+    .eq('read', false)
+
+  if (error) {
+    throw new HttpError(500, `Failed to mark notifications read: ${error.message}`)
+  }
+
+  return { updatedAll: true }
+}

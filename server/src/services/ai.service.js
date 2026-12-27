@@ -37,6 +37,68 @@ function normalizeCategory(category) {
   return match || 'Other'
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * Calls @google/genai generateContent with bounded exponential backoff on transient 503/504
+ * capacity spikes and normalizes upstream errors into safe HttpError instances without
+ * leaking raw upstream error payloads or credentials.
+ */
+export async function runGeminiGenerate(
+  client,
+  params,
+  { maxRetries = 2, baseDelayMs = 800 } = {},
+) {
+  const maxAttempts = Math.max(1, maxRetries + 1)
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      return await client.models.generateContent(params)
+    } catch (err) {
+      const status = Number(err?.statusCode ?? err?.status)
+      const msg = String(err?.message || '')
+      const isTransientUnavailable =
+        status === 503 ||
+        status === 504 ||
+        /unavailable|high demand|overloaded|timed? out/i.test(msg)
+
+      console.warn('[Gemini Upstream Error]', {
+        model: params?.model || GEMINI_MODEL,
+        status: Number.isFinite(status) ? status : 'unknown',
+        attempt: attempt + 1,
+        maxAttempts,
+      })
+
+      if (isTransientUnavailable && attempt < maxAttempts - 1) {
+        if (baseDelayMs > 0) {
+          const jitter = Math.floor(Math.random() * 150)
+          await delay(baseDelayMs * 2 ** attempt + jitter)
+        }
+        continue
+      }
+
+      if (status === 429 || /quota|rate limit|resource_exhausted/i.test(msg)) {
+        throw new HttpError(429, 'Gemini API quota or rate limit exceeded. Please try again later.')
+      }
+      if (isTransientUnavailable) {
+        throw new HttpError(
+          503,
+          'Gemini AI service is temporarily unavailable due to high demand. Please try again shortly.',
+        )
+      }
+      if (status === 401 || status === 403 || /api key|permission_denied|unauthenticated/i.test(msg)) {
+        throw new HttpError(502, 'Gemini API authentication failed. Verify server configuration.')
+      }
+      if (status === 400 || /invalid_argument/i.test(msg)) {
+        throw new HttpError(400, 'Invalid image or text payload for Gemini AI analysis.')
+      }
+      throw new HttpError(502, 'Gemini AI request failed unexpectedly.')
+    }
+  }
+}
+
 /**
  * Image Analysis Agent: inspects an uploaded or stored item image buffer using Gemini Vision.
  */
@@ -62,7 +124,7 @@ export async function imageAnalysisAgent({ imageBase64, mimeType, storagePath, u
     return null
   }
 
-  const response = await client.models.generateContent({
+  const response = await runGeminiGenerate(client, {
     model: GEMINI_MODEL,
     contents: [
       {
@@ -128,7 +190,7 @@ Return ONLY valid JSON:
 Visual Traits JSON: ${imageTraits ? JSON.stringify(imageTraits) : 'None'}
 User Notes: ${notes?.trim() || 'None provided'}`
 
-  const response = await client.models.generateContent({
+  const response = await runGeminiGenerate(client, {
     model: GEMINI_MODEL,
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     config: {
@@ -201,6 +263,26 @@ function summarizeItemForMatching(item) {
   }
 }
 
+export function canUserAccessAiMatch(
+  { lostReporterId, foundReporterId } = {},
+  user,
+) {
+  if (!user?.id) return false
+  if (user.role === 'admin') return true
+  return user.id === lostReporterId || user.id === foundReporterId
+}
+
+export function sanitizeMatchCandidate(candidate) {
+  if (!candidate || typeof candidate !== 'object') return candidate
+  const {
+    reporterEmail: _reporterEmail,
+    storagePath: _storagePath,
+    expectedAnswerHint: _expectedAnswerHint,
+    ...safeFields
+  } = candidate
+  return safeFields
+}
+
 function computeHeuristicMatches(targetItem, candidateItems) {
   const targetTokens = new Set(
     [
@@ -259,7 +341,7 @@ function computeHeuristicMatches(targetItem, candidateItems) {
         matchScore: cappedScore,
         confidence: cappedScore >= 75 ? 'high' : cappedScore >= 50 ? 'medium' : 'low',
         reason: reasons.join('; ') || 'Partial attribute overlap',
-        item: candidate,
+        item: sanitizeMatchCandidate(candidate),
       }
     })
     .filter((entry) => entry.matchScore >= 35)
@@ -331,7 +413,7 @@ CANDIDATE ITEMS:
 ${JSON.stringify(slicedCandidates.map(summarizeItemForMatching), null, 2)}`
 
   try {
-    const response = await client.models.generateContent({
+    const response = await runGeminiGenerate(client, {
       model: GEMINI_MODEL,
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
@@ -367,7 +449,7 @@ ${JSON.stringify(slicedCandidates.map(summarizeItemForMatching), null, 2)}`
                   ? 'medium'
                   : 'low',
           reason: String(match.reason || 'AI semantic similarity match'),
-          item: candidate,
+          item: sanitizeMatchCandidate(candidate),
         }
       })
       .filter((entry) => entry && entry.matchScore >= 40)
@@ -424,7 +506,7 @@ CLAIMANT SUBMISSION:
 Verification Answer: ${claim.verificationAnswer || 'None'}
 Message: ${claim.message || 'None'}`
 
-  const response = await client.models.generateContent({
+  const response = await runGeminiGenerate(client, {
     model: GEMINI_MODEL,
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     config: {
@@ -490,4 +572,161 @@ export async function orchestrateNewItemAgents({ item, candidates }) {
   )
 
   return { matches, source }
+}
+
+/**
+ * Lists persisted AI matches involving items reported by the signed-in user.
+ * Returns only sanitized public item summaries (never private verification hints or emails).
+ */
+export async function listAiMatchesForUser(user) {
+  if (!user?.id) {
+    throw new HttpError(401, 'Authentication required.')
+  }
+  const supabase = getSupabaseAdmin()
+  if (!supabase) {
+    throw new HttpError(503, 'Supabase PostgreSQL is not configured on the server.')
+  }
+
+  const [{ data: myLost }, { data: myFound }] = await Promise.all([
+    supabase.from('lost_items').select('id').eq('reporter_id', user.id),
+    supabase.from('found_items').select('id').eq('reporter_id', user.id),
+  ])
+
+  const myLostIds = (myLost || []).map((r) => r.id)
+  const myFoundIds = (myFound || []).map((r) => r.id)
+  if (myLostIds.length === 0 && myFoundIds.length === 0) {
+    return []
+  }
+
+  const matchQueries = []
+  if (myLostIds.length > 0) {
+    matchQueries.push(
+      supabase
+        .from('ai_matches')
+        .select('*')
+        .in('lost_item_id', myLostIds)
+        .order('match_score', { ascending: false })
+        .limit(40),
+    )
+  }
+  if (myFoundIds.length > 0) {
+    matchQueries.push(
+      supabase
+        .from('ai_matches')
+        .select('*')
+        .in('found_item_id', myFoundIds)
+        .order('match_score', { ascending: false })
+        .limit(40),
+    )
+  }
+
+  const responses = await Promise.all(matchQueries)
+  const uniqueRows = new Map()
+  for (const res of responses) {
+    if (res.error) throw new HttpError(500, `Failed to load AI matches: ${res.error.message}`)
+    for (const row of res.data || []) {
+      uniqueRows.set(row.id, row)
+    }
+  }
+
+  const rows = [...uniqueRows.values()]
+  if (rows.length === 0) return []
+
+  const lostIds = [...new Set(rows.map((r) => r.lost_item_id))]
+  const foundIds = [...new Set(rows.map((r) => r.found_item_id))]
+
+  const { createSignedImageUrl } = await import('./storage.service.js')
+  const [
+    { data: lostItems },
+    { data: foundItems },
+    { data: lostImages },
+    { data: foundImages },
+  ] = await Promise.all([
+    supabase
+      .from('lost_items')
+      .select('id, reporter_id, title, description, category, color, brand, tags, building, location_name, event_date, status, created_at')
+      .in('id', lostIds),
+    supabase
+      .from('found_items')
+      .select('id, reporter_id, title, description, category, color, brand, tags, building, location_name, event_date, status, created_at')
+      .in('id', foundIds),
+    supabase
+      .from('item_images')
+      .select('lost_item_id, storage_path, is_primary')
+      .eq('item_type', 'lost')
+      .in('lost_item_id', lostIds),
+    supabase
+      .from('item_images')
+      .select('found_item_id, storage_path, is_primary')
+      .eq('item_type', 'found')
+      .in('found_item_id', foundIds),
+  ])
+
+  const buildImageMap = async (imgs, keyCol) => {
+    const chosen = new Map()
+    for (const img of imgs || []) {
+      const k = img[keyCol]
+      if (!chosen.has(k) || img.is_primary) chosen.set(k, img.storage_path)
+    }
+    const urls = new Map()
+    await Promise.all(
+      [...chosen.entries()].map(async ([k, sp]) => {
+        urls.set(k, await createSignedImageUrl(sp))
+      }),
+    )
+    return urls
+  }
+
+  const [lostUrlMap, foundUrlMap] = await Promise.all([
+    buildImageMap(lostImages, 'lost_item_id'),
+    buildImageMap(foundImages, 'found_item_id'),
+  ])
+
+  const mapSummary = (row, type, imgMap) =>
+    row
+      ? sanitizeMatchCandidate({
+          id: row.id,
+          type,
+          reporterId: row.reporter_id,
+          title: row.title,
+          description: row.description,
+          category: row.category,
+          color: row.color || '',
+          brand: row.brand || '',
+          tags: row.tags || [],
+          building: row.building || '',
+          locationName: row.location_name || '',
+          eventDate: row.event_date,
+          status: row.status,
+          imageUrl: imgMap.get(row.id) || '',
+          createdAt: row.created_at,
+        })
+      : null
+
+  const lostMap = new Map((lostItems || []).map((r) => [r.id, mapSummary(r, 'lost', lostUrlMap)]))
+  const foundMap = new Map(
+    (foundItems || []).map((r) => [r.id, mapSummary(r, 'found', foundUrlMap)]),
+  )
+
+  return rows
+    .filter((row) => {
+      const lost = lostMap.get(row.lost_item_id)
+      const found = foundMap.get(row.found_item_id)
+      if (!lost || !found) return false
+      return canUserAccessAiMatch(
+        { lostReporterId: lost.reporterId, foundReporterId: found.reporterId },
+        user,
+      )
+    })
+    .map((row) => ({
+      id: row.id,
+      matchScore: row.match_score,
+      confidence: row.confidence,
+      reason: row.reason,
+      matchSource: row.match_source,
+      createdAt: row.created_at,
+      lostItem: lostMap.get(row.lost_item_id),
+      foundItem: foundMap.get(row.found_item_id),
+    }))
+    .sort((a, b) => b.matchScore - a.matchScore)
 }

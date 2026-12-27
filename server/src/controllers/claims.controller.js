@@ -2,7 +2,7 @@ import { asyncHandler } from '../middleware/error.middleware.js'
 import { createClaim, listClaimsForUser, reviewClaim } from '../services/claims.service.js'
 
 export const getClaims = asyncHandler(async (req, res) => {
-  const claims = await listClaimsForUser(req.user.id)
+  const claims = await listClaimsForUser(req.user.id, req.user)
   res.status(200).json(claims)
 })
 

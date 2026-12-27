@@ -3,6 +3,8 @@ import { HttpError } from '../middleware/error.middleware.js'
 import { notificationAgent } from './ai.service.js'
 import { getItemById } from './items.service.js'
 
+const activeItemApprovals = new Set()
+
 function requireSupabase() {
   const supabase = getSupabaseAdmin()
   if (!supabase) {
@@ -14,7 +16,47 @@ function requireSupabase() {
   return supabase
 }
 
-async function hydrateClaims(supabase, rows) {
+export function assertCanSubmitClaim(item, user) {
+  if (!user?.id) {
+    throw new HttpError(401, 'Authentication required.')
+  }
+  if (item.reporterId === user.id) {
+    throw new HttpError(400, 'You cannot submit a claim on your own listing.')
+  }
+  if (item.status === 'resolved') {
+    throw new HttpError(400, 'This item has already been resolved.')
+  }
+}
+
+export function assertCanReviewClaim(claim, reviewer) {
+  if (!reviewer?.id) {
+    throw new HttpError(401, 'Authentication required.')
+  }
+  if (claim.claimantId === reviewer.id && reviewer.role !== 'admin') {
+    throw new HttpError(403, 'Claimants cannot review or approve their own claims.')
+  }
+  if (claim.ownerId !== reviewer.id && reviewer.role !== 'admin') {
+    throw new HttpError(403, 'Only the item reporter or an administrator can review this claim.')
+  }
+  if (claim.status !== 'pending') {
+    throw new HttpError(400, `This claim has already been ${claim.status}.`)
+  }
+}
+
+export function acquireItemApprovalLock(itemId) {
+  if (activeItemApprovals.has(itemId)) {
+    throw new HttpError(
+      409,
+      'Another approval for this item is already in progress. Please refresh and try again.',
+    )
+  }
+  activeItemApprovals.add(itemId)
+  return () => {
+    activeItemApprovals.delete(itemId)
+  }
+}
+
+async function hydrateClaims(supabase, rows, viewer = null) {
   if (!rows || rows.length === 0) return []
 
   const claimIds = rows.map((r) => r.id)
@@ -50,6 +92,9 @@ async function hydrateClaims(supabase, rows) {
     const claimant = profileMap.get(row.claimant_id)
 
     const isApproved = row.status === 'approved'
+    const canSeeAssessment = Boolean(
+      viewer?.id && (viewer.id === row.owner_id || viewer.role === 'admin'),
+    )
     return {
       id: row.id,
       itemId,
@@ -64,7 +109,7 @@ async function hydrateClaims(supabase, rows) {
       verificationAnswer: responseMap.get(row.id) || '',
       message: row.message || '',
       status: row.status,
-      aiAssessment: row.ai_assessment || null,
+      ...(canSeeAssessment ? { aiAssessment: row.ai_assessment || null } : {}),
       reviewerNote: row.reviewer_note || '',
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -80,12 +125,7 @@ export async function createClaim({ itemId, verificationAnswer, message }, user)
   }
 
   const item = await getItemById(itemId, user)
-  if (item.reporterId === user.id) {
-    throw new HttpError(400, 'You cannot submit a claim on your own listing.')
-  }
-  if (item.status === 'resolved') {
-    throw new HttpError(400, 'This item has already been resolved.')
-  }
+  assertCanSubmitClaim(item, user)
 
   const idColumn = item.type === 'lost' ? 'lost_item_id' : 'found_item_id'
   const { data: existingClaims } = await supabase
@@ -124,12 +164,17 @@ export async function createClaim({ itemId, verificationAnswer, message }, user)
   }
 
   if (cleanAnswer) {
-    await supabase.from('verification_responses').insert({
+    const { error: responseError } = await supabase.from('verification_responses').insert({
       claim_id: createdClaim.id,
       question_id: item.verificationQuestionId || null,
       respondent_id: user.id,
       answer_text: cleanAnswer.slice(0, 1000),
     })
+
+    if (responseError) {
+      await supabase.from('ownership_claims').delete().eq('id', createdClaim.id)
+      throw new HttpError(500, `Failed to save verification response: ${responseError.message}`)
+    }
   }
 
   await notificationAgent({
@@ -142,40 +187,61 @@ export async function createClaim({ itemId, verificationAnswer, message }, user)
     claimId: createdClaim.id,
   })
 
-  const [hydrated] = await hydrateClaims(supabase, [createdClaim])
+  const [hydrated] = await hydrateClaims(supabase, [createdClaim], user)
   return hydrated
 }
 
-export async function listClaimsForUser(userId) {
+export async function listClaimsForUser(userId, viewer = { id: userId, role: 'student' }) {
   const supabase = requireSupabase()
 
-  const [{ data: incomingRows, error: inErr }, { data: outgoingRows, error: outErr }] =
-    await Promise.all([
-      supabase
-        .from('ownership_claims')
-        .select('*')
-        .eq('owner_id', userId)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('ownership_claims')
-        .select('*')
-        .eq('claimant_id', userId)
-        .order('created_at', { ascending: false }),
-    ])
+  const [
+    { data: incomingRows, error: inErr },
+    { data: outgoingRows, error: outErr },
+    { data: recoveryRows },
+  ] = await Promise.all([
+    supabase
+      .from('ownership_claims')
+      .select('*')
+      .eq('owner_id', userId)
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('ownership_claims')
+      .select('*')
+      .eq('claimant_id', userId)
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('recovery_records')
+      .select('*')
+      .or(`owner_id.eq.${userId},claimant_id.eq.${userId}`)
+      .order('recovered_at', { ascending: false }),
+  ])
 
   if (inErr || outErr) {
     throw new HttpError(500, inErr?.message || outErr?.message)
   }
 
   const [incoming, outgoing] = await Promise.all([
-    hydrateClaims(supabase, incomingRows || []),
-    hydrateClaims(supabase, outgoingRows || []),
+    hydrateClaims(supabase, incomingRows || [], viewer),
+    hydrateClaims(supabase, outgoingRows || [], viewer),
   ])
 
-  return { incoming, outgoing }
+  return {
+    incoming,
+    outgoing,
+    recoveries: (recoveryRows || []).map((row) => ({
+      id: row.id,
+      claimId: row.claim_id,
+      itemType: row.item_type,
+      itemId: row.item_type === 'lost' ? row.lost_item_id : row.found_item_id,
+      ownerId: row.owner_id,
+      claimantId: row.claimant_id,
+      handoverNotes: row.handover_notes || '',
+      recoveredAt: row.recovered_at,
+    })),
+  }
 }
 
-export async function getClaimById(claimId) {
+export async function getClaimById(claimId, viewer = null) {
   const supabase = requireSupabase()
   const { data, error } = await supabase
     .from('ownership_claims')
@@ -190,7 +256,7 @@ export async function getClaimById(claimId) {
     throw new HttpError(404, 'Claim not found.')
   }
 
-  const [hydrated] = await hydrateClaims(supabase, [data])
+  const [hydrated] = await hydrateClaims(supabase, [data], viewer)
   return hydrated
 }
 
@@ -209,84 +275,138 @@ export async function reviewClaim(claimId, { status, reviewerNote }, reviewer) {
     throw new HttpError(400, 'Status must be "approved" or "rejected".')
   }
 
-  const claim = await getClaimById(claimId)
-  if (claim.ownerId !== reviewer.id && reviewer.role !== 'admin') {
-    throw new HttpError(403, 'Only the item reporter or an administrator can review this claim.')
-  }
-  if (claim.status !== 'pending') {
-    throw new HttpError(400, `This claim has already been ${claim.status}.`)
-  }
+  const claim = await getClaimById(claimId, reviewer)
+  assertCanReviewClaim(claim, reviewer)
 
-  const cleanNote = String(reviewerNote || '').trim().slice(0, 300)
-  const now = new Date().toISOString()
+  const releaseLock =
+    status === 'approved' ? acquireItemApprovalLock(claim.itemId) : () => {}
 
-  const { error: updateClaimError } = await supabase
-    .from('ownership_claims')
-    .update({
-      status,
-      reviewer_note: cleanNote,
-      reviewed_by: reviewer.id,
-      reviewed_at: now,
-    })
-    .eq('id', claimId)
+  try {
+    if (status === 'approved') {
+      const targetItem = await getItemById(claim.itemId, reviewer, { type: claim.itemType })
+      if (targetItem.status === 'resolved') {
+        throw new HttpError(409, 'This item has already been resolved by another claim.')
+      }
+    }
 
-  if (updateClaimError) {
-    throw new HttpError(500, `Failed to update claim: ${updateClaimError.message}`)
-  }
+    const cleanNote = String(reviewerNote || '').trim().slice(0, 300)
+    const now = new Date().toISOString()
 
-  if (status === 'approved') {
-    const itemTable = claim.itemType === 'lost' ? 'lost_items' : 'found_items'
-    const idColumn = claim.itemType === 'lost' ? 'lost_item_id' : 'found_item_id'
-
-    await supabase.from(itemTable).update({ status: 'resolved' }).eq('id', claim.itemId)
-
-    await supabase
+    const { data: updatedClaimRow, error: updateClaimError } = await supabase
       .from('ownership_claims')
       .update({
-        status: 'rejected',
-        reviewer_note: 'Another claim was approved for this item.',
+        status,
+        reviewer_note: cleanNote,
         reviewed_by: reviewer.id,
         reviewed_at: now,
       })
-      .eq('item_type', claim.itemType)
-      .eq(idColumn, claim.itemId)
+      .eq('id', claimId)
       .eq('status', 'pending')
-      .neq('id', claimId)
+      .select('id')
+      .maybeSingle()
 
-    await supabase.from('recovery_records').insert({
-      claim_id: claimId,
-      item_type: claim.itemType,
-      lost_item_id: claim.itemType === 'lost' ? claim.itemId : null,
-      found_item_id: claim.itemType === 'found' ? claim.itemId : null,
-      owner_id: claim.ownerId,
-      claimant_id: claim.claimantId,
-      handover_notes: cleanNote,
-      verified_by: reviewer.id,
+    if (updateClaimError) {
+      if (updateClaimError.code === '23505') {
+        throw new HttpError(409, 'Another claim has already been approved for this item.')
+      }
+      throw new HttpError(500, `Failed to update claim: ${updateClaimError.message}`)
+    }
+    if (!updatedClaimRow) {
+      throw new HttpError(409, 'This claim has already been reviewed.')
+    }
+
+    if (status === 'approved') {
+      const itemTable = claim.itemType === 'lost' ? 'lost_items' : 'found_items'
+      const idColumn = claim.itemType === 'lost' ? 'lost_item_id' : 'found_item_id'
+
+      const { data: resolvedRow, error: resolveError } = await supabase
+        .from(itemTable)
+        .update({ status: 'resolved' })
+        .eq('id', claim.itemId)
+        .neq('status', 'resolved')
+        .select('id')
+        .maybeSingle()
+
+      if (resolveError || !resolvedRow) {
+        await supabase
+          .from('ownership_claims')
+          .update({
+            status: 'pending',
+            reviewer_note: '',
+            reviewed_by: null,
+            reviewed_at: null,
+          })
+          .eq('id', claimId)
+        throw new HttpError(409, 'Another claim has already resolved this item.')
+      }
+
+      const { error: recoveryError } = await supabase.from('recovery_records').insert({
+        claim_id: claimId,
+        item_type: claim.itemType,
+        lost_item_id: claim.itemType === 'lost' ? claim.itemId : null,
+        found_item_id: claim.itemType === 'found' ? claim.itemId : null,
+        owner_id: claim.ownerId,
+        claimant_id: claim.claimantId,
+        handover_notes: cleanNote,
+        verified_by: reviewer.id,
+      })
+
+      if (recoveryError) {
+        await supabase.from(itemTable).update({ status: 'open' }).eq('id', claim.itemId)
+        await supabase
+          .from('ownership_claims')
+          .update({
+            status: 'pending',
+            reviewer_note: '',
+            reviewed_by: null,
+            reviewed_at: null,
+          })
+          .eq('id', claimId)
+        if (recoveryError.code === '23505') {
+          throw new HttpError(409, 'A recovery record already exists for this item.')
+        }
+        throw new HttpError(500, `Failed to record recovery: ${recoveryError.message}`)
+      }
+
+      await supabase
+        .from('ownership_claims')
+        .update({
+          status: 'rejected',
+          reviewer_note: 'Another claim was approved for this item.',
+          reviewed_by: reviewer.id,
+          reviewed_at: now,
+        })
+        .eq('item_type', claim.itemType)
+        .eq(idColumn, claim.itemId)
+        .eq('status', 'pending')
+        .neq('id', claimId)
+    }
+
+    if (reviewer.role === 'admin' && claim.ownerId !== reviewer.id) {
+      await supabase.from('admin_activity_logs').insert({
+        admin_id: reviewer.id,
+        action: `claim_${status}`,
+        target_table: 'ownership_claims',
+        target_id: claimId,
+        details: { itemId: claim.itemId, reviewerNote: cleanNote },
+      })
+    }
+
+    await notificationAgent({
+      userId: claim.claimantId,
+      title: status === 'approved' ? 'Claim Approved!' : 'Claim Update',
+      body:
+        status === 'approved'
+          ? `Your claim for "${claim.itemTitle}" was approved. Contact ${claim.ownerName} to arrange campus handover.`
+          : `Your claim for "${claim.itemTitle}" was declined.`,
+      type: status === 'approved' ? 'claim_approved' : 'claim_rejected',
+      itemId: claim.itemId,
+      itemType: claim.itemType,
+      claimId,
     })
+
+    return getClaimById(claimId, reviewer)
+  } finally {
+    releaseLock()
   }
-
-  if (reviewer.role === 'admin' && claim.ownerId !== reviewer.id) {
-    await supabase.from('admin_activity_logs').insert({
-      admin_id: reviewer.id,
-      action: `claim_${status}`,
-      target_table: 'ownership_claims',
-      target_id: claimId,
-      details: { itemId: claim.itemId, reviewerNote: cleanNote },
-    })
-  }
-
-  await notificationAgent({
-    userId: claim.claimantId,
-    title: status === 'approved' ? 'Claim Approved!' : 'Claim Update',
-    body:
-      status === 'approved'
-        ? `Your claim for "${claim.itemTitle}" was approved. Contact ${claim.ownerName} to arrange campus handover.`
-        : `Your claim for "${claim.itemTitle}" was declined.`,
-    type: status === 'approved' ? 'claim_approved' : 'claim_rejected',
-    itemId: claim.itemId,
-    itemType: claim.itemType,
-    claimId,
-  })
-
-  return getClaimById(claimId)
 }

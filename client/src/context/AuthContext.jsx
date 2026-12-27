@@ -14,6 +14,7 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(Boolean(isSupabaseConfigured && supabase))
   const [unreadCount, setUnreadCount] = useState(0)
   const [realtimeTick, setRealtimeTick] = useState(0)
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false)
 
   const syncUserContext = useCallback(async (currentUser) => {
     if (!currentUser) {
@@ -38,6 +39,15 @@ export function AuthProvider({ children }) {
           currentUser.email?.split('@')[0] ||
           'Campus User',
         role: 'student',
+        collegeName: '',
+        department: '',
+        yearOfStudy: '',
+        notificationPreferences: {
+          aiMatches: true,
+          claimUpdates: true,
+          recoveryUpdates: true,
+        },
+        createdAt: currentUser.created_at || null,
       })
     }
 
@@ -47,6 +57,17 @@ export function AuthProvider({ children }) {
       setUnreadCount(0)
     }
   }, [])
+
+  const refreshProfile = useCallback(async () => {
+    if (!user) return null
+    try {
+      const updated = await fetchCurrentProfile()
+      setProfile(updated)
+      return updated
+    } catch {
+      return null
+    }
+  }, [user])
 
   const refreshUnreadCount = useCallback(async () => {
     if (!user) {
@@ -90,7 +111,12 @@ export function AuthProvider({ children }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecoveryMode(true)
+      } else if (event === 'SIGNED_OUT') {
+        setPasswordRecoveryMode(false)
+      }
       setSession(nextSession || null)
       setUser(nextSession?.user || null)
       setLoading(false)
@@ -103,7 +129,7 @@ export function AuthProvider({ children }) {
     }
   }, [syncUserContext])
 
-  // Subscribe to Supabase Realtime notifications for the signed-in user
+  // Subscribe to Supabase Realtime notifications strictly scoped to the signed-in user
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase || !user?.id) {
       return undefined
@@ -131,26 +157,12 @@ export function AuthProvider({ children }) {
     }
   }, [user?.id, refreshUnreadCount])
 
-  const signInWithGoogle = async () => {
-    if (!supabase) {
-      throw new Error('Supabase Authentication is not configured yet.')
-    }
-    const { data, error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: `${window.location.origin}/dashboard`,
-      },
-    })
-    if (error) throw error
-    return data
-  }
-
   const signInWithEmail = async (email, password) => {
     if (!supabase) {
       throw new Error('Supabase Authentication is not configured yet.')
     }
     const { data, error } = await supabase.auth.signInWithPassword({
-      email,
+      email: email.trim(),
       password,
     })
     if (error) throw error
@@ -162,9 +174,10 @@ export function AuthProvider({ children }) {
       throw new Error('Supabase Authentication is not configured yet.')
     }
     const { data, error } = await supabase.auth.signUp({
-      email,
+      email: email.trim(),
       password,
       options: {
+        emailRedirectTo: `${window.location.origin}/auth/callback`,
         data: {
           full_name: displayName?.trim() || '',
         },
@@ -174,6 +187,39 @@ export function AuthProvider({ children }) {
     return data
   }
 
+  const resendSignupConfirmation = async (email) => {
+    if (!supabase) {
+      throw new Error('Supabase Authentication is not configured yet.')
+    }
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: email.trim(),
+      options: {
+        emailRedirectTo: `${window.location.origin}/auth/callback`,
+      },
+    })
+    if (error) throw error
+  }
+
+  const requestPasswordReset = async (email) => {
+    if (!supabase) {
+      throw new Error('Supabase Authentication is not configured yet.')
+    }
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/reset-password`,
+    })
+    if (error) throw error
+  }
+
+  const updateUserPassword = async (newPassword) => {
+    if (!supabase) {
+      throw new Error('Supabase Authentication is not configured yet.')
+    }
+    const { error } = await supabase.auth.updateUser({ password: newPassword })
+    if (error) throw error
+    setPasswordRecoveryMode(false)
+  }
+
   const logout = async () => {
     if (!supabase) return
     await supabase.auth.signOut()
@@ -181,6 +227,7 @@ export function AuthProvider({ children }) {
     setUser(null)
     setProfile(null)
     setUnreadCount(0)
+    setPasswordRecoveryMode(false)
   }
 
   return (
@@ -189,15 +236,20 @@ export function AuthProvider({ children }) {
         user,
         session,
         profile,
+        setProfile,
         isAdmin: profile?.role === 'admin',
         loading,
         supabaseReady: isSupabaseConfigured,
         unreadCount,
         realtimeTick,
+        passwordRecoveryMode,
+        refreshProfile,
         refreshUnreadCount,
-        signInWithGoogle,
         signInWithEmail,
         signUpWithEmail,
+        resendSignupConfirmation,
+        requestPasswordReset,
+        updateUserPassword,
         logout,
       }}
     >

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { HttpError, errorHandler } from '../src/middleware/error.middleware.js'
+import { HttpError, errorHandler, normalizeUpstreamError } from '../src/middleware/error.middleware.js'
 
 function createMockRes() {
   const result = { statusCode: 200, body: null }
@@ -32,5 +32,15 @@ describe('Error Middleware', () => {
     errorHandler(multerErr, {}, res, () => {})
     assert.equal(res.result.statusCode, 400)
     assert.deepEqual(res.result.body, { error: 'File too large' })
+  })
+
+  it('maps Gemini 429 quota and 503 unavailable errors gracefully without leaking raw payloads', () => {
+    const quota = normalizeUpstreamError({ status: 429, message: '{"error":{"code":429}}' })
+    assert.equal(quota.statusCode, 429)
+    assert.match(quota.message, /quota|rate limit/i)
+
+    const busy = normalizeUpstreamError({ status: 503, message: '{"error":{"code":503}}' })
+    assert.equal(busy.statusCode, 503)
+    assert.match(busy.message, /temporarily/i)
   })
 })

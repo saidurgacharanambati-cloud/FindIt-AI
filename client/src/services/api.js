@@ -37,6 +37,11 @@ export async function fetchCurrentProfile() {
   return data.profile
 }
 
+export async function updateCurrentProfile(payload) {
+  const { data } = await apiClient.patch('/auth/me', payload)
+  return data
+}
+
 export async function fetchLocations() {
   const { data } = await apiClient.get('/items/locations')
   return data.locations || []
@@ -86,6 +91,11 @@ export async function fetchAiMatches(itemId) {
   return data
 }
 
+export async function fetchMyAiMatches() {
+  const { data } = await apiClient.get('/ai/matches')
+  return data.matches || []
+}
+
 export async function verifyClaimWithAI(claimId) {
   const { data } = await apiClient.post(`/ai/verify-claim/${claimId}`)
   return data.assessment
@@ -116,8 +126,28 @@ export async function markNotificationRead(id) {
   return data
 }
 
+export async function markAllNotificationsRead() {
+  const { data } = await apiClient.patch('/notifications/read-all')
+  return data
+}
+
 export async function fetchAdminOverview() {
   const { data } = await apiClient.get('/admin/overview')
+  return data
+}
+
+export async function updateAdminUserRole(userId, role) {
+  const { data } = await apiClient.patch(`/admin/users/${userId}/role`, { role })
+  return data.user
+}
+
+export async function createAdminLocation(payload) {
+  const { data } = await apiClient.post('/admin/locations', payload)
+  return data
+}
+
+export async function updateAdminLocation(id, payload) {
+  const { data } = await apiClient.patch(`/admin/locations/${id}`, payload)
   return data
 }
 

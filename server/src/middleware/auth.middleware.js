@@ -16,7 +16,7 @@ async function resolveAuthenticatedUser(supabase, token) {
   const authUser = data.user
   const { data: profile } = await supabase
     .from('profiles')
-    .select('id, email, full_name, avatar_url, role')
+    .select('*')
     .eq('id', authUser.id)
     .maybeSingle()
 
@@ -28,6 +28,15 @@ async function resolveAuthenticatedUser(supabase, token) {
       name: profile.full_name || authUser.email?.split('@')[0] || 'Campus User',
       avatarUrl: profile.avatar_url || '',
       role: profile.role === 'admin' ? 'admin' : 'student',
+      collegeName: profile.college_name || '',
+      department: profile.department || '',
+      yearOfStudy: profile.year_of_study || '',
+      notificationPreferences: profile.notification_preferences || {
+        aiMatches: true,
+        claimUpdates: true,
+        recoveryUpdates: true,
+      },
+      createdAt: profile.created_at || authUser.created_at || null,
     }
   }
 
