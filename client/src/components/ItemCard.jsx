@@ -71,7 +71,7 @@ function ItemCard({ item, viewMode = 'grid' }) {
         <div className="mt-3 flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
           <MapPin className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
           <span className="truncate">
-            {item.building || item.locationName || 'Campus Grounds'}
+            {item.locationName || item.locationDescription || item.building || 'Location shared on map'}
           </span>
         </div>
 

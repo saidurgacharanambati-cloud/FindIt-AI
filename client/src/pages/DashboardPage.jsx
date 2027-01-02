@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ClipboardList,
   FolderKanban,
-  MapPin,
   PlusCircle,
   Search,
   Shield,
@@ -167,13 +166,6 @@ function DashboardPage() {
               <Search className="h-4 w-4" />
               Explore Items
             </Link>
-            <Link
-              to="/map"
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 sm:text-sm"
-            >
-              <MapPin className="h-4 w-4" />
-              Open Campus Map
-            </Link>
           </div>
         </div>
       </section>
@@ -184,7 +176,7 @@ function DashboardPage() {
             <Shield className="h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
               <strong>Administrator Access Active:</strong> Moderation logs, user roles,
-              and campus coordinates can be managed in the Admin Console.
+              item reports, and recovery records can be managed in the Admin Console.
             </span>
           </div>
           <Link
@@ -338,7 +330,8 @@ function DashboardPage() {
                         {item.title}
                       </p>
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                        {item.building || 'Campus'} • {item.eventDate}
+                        {item.locationName || item.locationDescription || item.building || 'Reported location'} •{' '}
+                        {item.eventDate}
                       </p>
                     </div>
                     <span

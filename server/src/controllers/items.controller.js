@@ -2,17 +2,12 @@ import { asyncHandler } from '../middleware/error.middleware.js'
 import {
   createItem,
   deleteItem,
-  getCampusLocations,
   getCampusStats,
   getItemById,
   listItems,
   updateItem,
+  updateRecoveryLocation,
 } from '../services/items.service.js'
-
-export const getLocations = asyncHandler(async (_req, res) => {
-  const result = await getCampusLocations()
-  res.status(200).json(result)
-})
 
 export const getStats = asyncHandler(async (_req, res) => {
   const stats = await getCampusStats()
@@ -54,6 +49,11 @@ export const postItem = asyncHandler(async (req, res) => {
 export const patchItem = asyncHandler(async (req, res) => {
   const item = await updateItem(req.params.id, req.body, req.user)
   res.status(200).json({ item })
+})
+
+export const patchRecoveryLocation = asyncHandler(async (req, res) => {
+  const result = await updateRecoveryLocation(req.params.id, req.body, req.user)
+  res.status(200).json(result)
 })
 
 export const removeItem = asyncHandler(async (req, res) => {

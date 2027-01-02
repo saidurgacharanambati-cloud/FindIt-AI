@@ -1,8 +1,6 @@
 import {
-  ExternalLink,
   ImagePlus,
   Loader2,
-  MapPin,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -11,16 +9,17 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import CampusMapView from '../components/map/CampusMapView'
-import { CAMPUS_ZONES, ITEM_CATEGORIES } from '../constants/campus'
+import GpsLocationPicker from '../components/map/GpsLocationPicker'
+import { ITEM_CATEGORIES } from '../constants/campus'
 import { useAuth } from '../context/useAuth'
 import { useToast } from '../context/useToast'
-import { analyzeItemWithAI, createItem, fetchLocations } from '../services/api'
+import { analyzeItemWithAI, createItem } from '../services/api'
 import { compressImageFile } from '../utils/imageCompression'
-import { buildGoogleMapsSearchUrl, hasGeoCoordinates } from '../utils/mapHelpers'
+import { hasGeoCoordinates } from '../utils/mapHelpers'
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const MAX_SELECT_BYTES = 5 * 1024 * 1024
+const MAX_SERVERLESS_UPLOAD_BYTES = 4.2 * 1024 * 1024
 
 function ReportItemPage() {
   const { user } = useAuth()
@@ -30,7 +29,6 @@ function ReportItemPage() {
 
   const initialType = searchParams.get('type') === 'found' ? 'found' : 'lost'
 
-  const [zones, setZones] = useState(CAMPUS_ZONES)
   const [type, setType] = useState(initialType)
   const [imageFile, setImageFile] = useState(null)
   const [imagePreview, setImagePreview] = useState('')
@@ -41,10 +39,27 @@ function ReportItemPage() {
   const [color, setColor] = useState('')
   const [brand, setBrand] = useState('')
   const [tags, setTags] = useState('')
-  const [building, setBuilding] = useState(CAMPUS_ZONES[0].name)
-  const [locationName, setLocationName] = useState('')
   const [eventDate, setEventDate] = useState(() => new Date().toISOString().slice(0, 10))
-  const [pickedGeo, setPickedGeo] = useState(null)
+  const [locationState, setLocationState] = useState({
+    locationName: '',
+    locationDescription: '',
+    latitude: null,
+    longitude: null,
+    accuracy: null,
+    capturedAt: null,
+    source: 'manual',
+  })
+  const [locationConfirmed, setLocationConfirmed] = useState(false)
+  const [movedToSafeSpot, setMovedToSafeSpot] = useState(false)
+  const [recoveryLocationState, setRecoveryLocationState] = useState({
+    locationName: '',
+    locationDescription: '',
+    latitude: null,
+    longitude: null,
+    accuracy: null,
+    capturedAt: null,
+    source: 'manual',
+  })
   const [description, setDescription] = useState('')
   const [verificationQuestion, setVerificationQuestion] = useState('')
   const [expectedAnswerHint, setExpectedAnswerHint] = useState('')
@@ -54,20 +69,6 @@ function ReportItemPage() {
   const [uploadProgress, setUploadProgress] = useState(0)
   const [error, setError] = useState('')
   const [aiStatus, setAiStatus] = useState('')
-
-  useEffect(() => {
-    fetchLocations()
-      .then((list) => {
-        if (list.length > 0) {
-          setZones(list)
-          setBuilding(list[0].name)
-          if (hasGeoCoordinates(list[0])) {
-            setPickedGeo({ latitude: list[0].latitude, longitude: list[0].longitude })
-          }
-        }
-      })
-      .catch(() => {})
-  }, [])
 
   useEffect(() => {
     return () => {
@@ -83,7 +84,7 @@ function ReportItemPage() {
       setError('Please upload a JPEG, PNG, WebP, or GIF image.')
       return
     }
-    if (file.size > MAX_IMAGE_BYTES) {
+    if (file.size > MAX_SELECT_BYTES) {
       setError('Image must be 5 MB or smaller.')
       return
     }
@@ -91,6 +92,10 @@ function ReportItemPage() {
     setError('')
     setAiStatus('')
     const compressed = await compressImageFile(file)
+    if (compressed.size > MAX_SERVERLESS_UPLOAD_BYTES) {
+      setError('Compressed image still exceeds the 4.2 MB serverless upload limit. Choose a smaller image.')
+      return
+    }
     setImageFile(compressed)
     setImagePreview(URL.createObjectURL(compressed))
   }
@@ -110,16 +115,6 @@ function ReportItemPage() {
     setImageFile(null)
     setImagePreview('')
     setAiStatus('')
-  }
-
-  const handleZoneChange = (zoneName) => {
-    setBuilding(zoneName)
-    const zone = zones.find((z) => z.name === zoneName)
-    if (zone && hasGeoCoordinates(zone)) {
-      setPickedGeo({ latitude: zone.latitude, longitude: zone.longitude })
-    } else {
-      setPickedGeo(null)
-    }
   }
 
   const handleAiAnalyze = async () => {
@@ -168,12 +163,16 @@ function ReportItemPage() {
     e.preventDefault()
     if (!user || submitting) return
 
+    if (hasGeoCoordinates(locationState) && !locationConfirmed) {
+      setError('Click "Confirm Location" after reviewing your map pin before submitting.')
+      return
+    }
+
     setError('')
     setSubmitting(true)
     setUploadProgress(25)
 
     try {
-      const zone = zones.find((z) => z.name === building)
       const formData = new FormData()
       formData.append('type', type)
       formData.append('title', title)
@@ -181,8 +180,8 @@ function ReportItemPage() {
       formData.append('color', color)
       formData.append('brand', brand)
       formData.append('tags', tags)
-      formData.append('building', building)
-      formData.append('locationName', locationName)
+      formData.append('locationName', locationState.locationName || '')
+      formData.append('locationDescription', locationState.locationDescription || '')
       formData.append('eventDate', eventDate)
       formData.append('description', description)
       if (verificationQuestion.trim()) {
@@ -191,13 +190,32 @@ function ReportItemPage() {
       if (expectedAnswerHint.trim()) {
         formData.append('expectedAnswerHint', expectedAnswerHint.trim())
       }
-      if (zone) {
-        formData.append('coordX', String(zone.gridX))
-        formData.append('coordY', String(zone.gridY))
+      if (hasGeoCoordinates(locationState)) {
+        formData.append('latitude', String(locationState.latitude))
+        formData.append('longitude', String(locationState.longitude))
+        formData.append('locationSource', locationState.source || 'manual')
+        if (typeof locationState.accuracy === 'number') {
+          formData.append('locationAccuracy', String(locationState.accuracy))
+        }
+        if (locationState.capturedAt) {
+          formData.append('locationCapturedAt', locationState.capturedAt)
+        }
       }
-      if (hasGeoCoordinates(pickedGeo)) {
-        formData.append('latitude', String(pickedGeo.latitude))
-        formData.append('longitude', String(pickedGeo.longitude))
+      if (type === 'found' && movedToSafeSpot) {
+        formData.append('recoveryLocationStatus', 'moved_to_safe_location')
+        if (hasGeoCoordinates(recoveryLocationState)) {
+          formData.append('recoveryLatitude', String(recoveryLocationState.latitude))
+          formData.append('recoveryLongitude', String(recoveryLocationState.longitude))
+        }
+        const recDesc = [
+          recoveryLocationState.locationName,
+          recoveryLocationState.locationDescription,
+        ]
+          .filter(Boolean)
+          .join(' — ')
+        if (recDesc) {
+          formData.append('recoveryLocationDescription', recDesc)
+        }
       }
       if (imageFile) {
         formData.append('image', imageFile)
@@ -224,13 +242,6 @@ function ReportItemPage() {
       setSubmitting(false)
     }
   }
-
-  const activeZone = zones.find((z) => z.name === building)
-  const gmapsLink = buildGoogleMapsSearchUrl({
-    latitude: pickedGeo?.latitude ?? activeZone?.latitude,
-    longitude: pickedGeo?.longitude ?? activeZone?.longitude,
-    query: activeZone?.googleMapsQuery || building,
-  })
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -486,78 +497,54 @@ function ReportItemPage() {
           </div>
         </section>
 
-        {/* Section 4: Campus Location & Geographical Pin */}
+        {/* Section 4: GPS & Interactive Geographical Location */}
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="mb-4">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              4. Campus Location
+              4. {type === 'lost' ? 'Where Was the Item Lost?' : 'Fixed Found Item Location'}
             </h2>
-            {gmapsLink && (
-              <a
-                href={gmapsLink}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                Check area on Google Maps
-              </a>
-            )}
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {type === 'lost'
+                ? 'Capture your current GPS position or select anywhere on the map where the item was last seen.'
+                : 'Capture your GPS position or mark the exact spot where you found the item. Once saved, this original found location remains fixed.'}
+            </p>
           </div>
 
-          <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Campus Building / Zone
-              </label>
-              <div className="relative">
-                <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <select
-                  value={building}
-                  onChange={(e) => handleZoneChange(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                >
-                  {zones.map((zone) => (
-                    <option key={zone.shortCode || zone.name} value={zone.name}>
-                      {zone.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+          <GpsLocationPicker
+            mode={type}
+            value={locationState}
+            onChange={setLocationState}
+            confirmed={locationConfirmed}
+            onConfirmChange={setLocationConfirmed}
+          />
 
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                General Area Note
-              </label>
-              <input
-                type="text"
-                value={locationName}
-                onChange={(e) => setLocationName(e.target.value)}
-                placeholder="e.g., 2nd floor study lobby or front desk"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
-            </div>
-          </div>
-
-          <div className="mt-4 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <span>Click the geographical map below to optionally refine the general area pin.</span>
-              {hasGeoCoordinates(pickedGeo) && (
-                <span className="font-mono text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
-                  {pickedGeo.latitude}, {pickedGeo.longitude}
+          {type === 'found' && (
+            <div className="mt-5 border-t border-slate-200 pt-4 dark:border-slate-800">
+              <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={movedToSafeSpot}
+                  onChange={(e) => setMovedToSafeSpot(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-purple-600 focus:ring-purple-500"
+                />
+                <span>
+                  <strong>Item moved to a safe recovery location</strong> (e.g., Campus Security
+                  or Lost &amp; Found Desk). Keep the original found pin fixed while saving
+                  a separate authorized recovery spot.
                 </span>
+              </label>
+
+              {movedToSafeSpot && (
+                <div className="mt-4 rounded-2xl border border-purple-200 bg-purple-50/40 p-4 dark:border-purple-500/30 dark:bg-purple-500/5">
+                  <GpsLocationPicker
+                    mode="recovery"
+                    value={recoveryLocationState}
+                    onChange={setRecoveryLocationState}
+                  />
+                </div>
               )}
             </div>
-            <CampusMapView
-              zones={zones}
-              selectedZoneName={building}
-              pickerMode
-              pickedCoords={pickedGeo}
-              onPickCoords={setPickedGeo}
-              heightClass="h-56"
-            />
-          </div>
+          )}
         </section>
 
         {/* Section 5: Ownership Verification (Found items) */}

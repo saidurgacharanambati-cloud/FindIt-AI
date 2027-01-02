@@ -2,9 +2,9 @@ import { Router } from 'express'
 import {
   getItem,
   getItems,
-  getLocations,
   getStats,
   patchItem,
+  patchRecoveryLocation,
   postItem,
   removeItem,
 } from '../controllers/items.controller.js'
@@ -13,12 +13,12 @@ import { uploadImage } from '../middleware/upload.middleware.js'
 
 const router = Router()
 
-router.get('/locations', getLocations)
 router.get('/stats', getStats)
 router.get('/', optionalAuth, getItems)
 router.get('/:id', optionalAuth, getItem)
 router.post('/', requireAuth, uploadImage.single('image'), postItem)
 router.patch('/:id', requireAuth, patchItem)
+router.patch('/:id/recovery-location', requireAuth, patchRecoveryLocation)
 router.delete('/:id', requireAuth, removeItem)
 
 export default router

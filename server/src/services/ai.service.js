@@ -1,6 +1,11 @@
 import { GEMINI_MODEL, getGeminiClient, isGeminiConfigured } from '../config/gemini.js'
 import { getSupabaseAdmin } from '../config/supabase.js'
 import { HttpError } from '../middleware/error.middleware.js'
+import {
+  approximateCoordinate,
+  formatDistance,
+  haversineDistanceMeters,
+} from '../utils/geo.js'
 import { createNotification } from './notification.service.js'
 import { downloadImageFromStorage } from './storage.service.js'
 
@@ -247,7 +252,26 @@ export async function analyzeItemWithGemini({ imageBase64, mimeType, storagePath
   return descriptionAnalysisAgent({ notes, imageTraits })
 }
 
-function summarizeItemForMatching(item) {
+function summarizeItemForMatching(item, targetItem = null) {
+  const distanceMeters = targetItem
+    ? haversineDistanceMeters(
+        targetItem.latitude,
+        targetItem.longitude,
+        item.latitude,
+        item.longitude,
+      )
+    : null
+  const proximitySignal =
+    distanceMeters === null
+      ? 'unknown'
+      : distanceMeters <= 150
+        ? 'very_close'
+        : distanceMeters <= 500
+          ? 'nearby'
+          : distanceMeters <= 2000
+            ? 'campus_range'
+            : 'distant'
+
   return {
     id: item.id,
     type: item.type,
@@ -257,8 +281,8 @@ function summarizeItemForMatching(item) {
     brand: item.brand || '',
     description: item.description || '',
     tags: item.tags || [],
-    locationName: item.locationName || '',
     building: item.building || '',
+    ...(distanceMeters !== null ? { distanceMeters, proximitySignal } : {}),
     createdAt: item.createdAt || '',
   }
 }
@@ -272,15 +296,53 @@ export function canUserAccessAiMatch(
   return user.id === lostReporterId || user.id === foundReporterId
 }
 
-export function sanitizeMatchCandidate(candidate) {
+export function sanitizeMatchCandidate(candidate, viewer = null, isApprovedClaim = false) {
   if (!candidate || typeof candidate !== 'object') return candidate
   const {
     reporterEmail: _reporterEmail,
     storagePath: _storagePath,
     expectedAnswerHint: _expectedAnswerHint,
+    recoveryLatitude,
+    recoveryLongitude,
+    recoveryLocationDescription,
+    locationAccuracy: _locationAccuracy,
+    locationCapturedAt: _locationCapturedAt,
+    locationSource: _locationSource,
     ...safeFields
   } = candidate
-  return safeFields
+
+  const canSeeExact = Boolean(
+    viewer?.id &&
+      (viewer.role === 'admin' ||
+        viewer.id === candidate.reporterId ||
+        isApprovedClaim),
+  )
+
+  return {
+    ...safeFields,
+    coordinates: canSeeExact ? candidate.coordinates || null : null,
+    latitude: canSeeExact
+      ? candidate.latitude ?? null
+      : approximateCoordinate(candidate.latitude),
+    longitude: canSeeExact
+      ? candidate.longitude ?? null
+      : approximateCoordinate(candidate.longitude),
+    exactLocationAuthorized: canSeeExact,
+    isApproximateLocation: Boolean(
+      !canSeeExact && candidate.latitude != null && candidate.longitude != null,
+    ),
+    ...(canSeeExact && recoveryLatitude !== undefined
+      ? {
+          recoveryLatitude: recoveryLatitude ?? null,
+          recoveryLongitude: recoveryLongitude ?? null,
+          recoveryLocationDescription: recoveryLocationDescription || '',
+        }
+      : {
+          recoveryLatitude: null,
+          recoveryLongitude: null,
+          recoveryLocationDescription: '',
+        }),
+  }
 }
 
 function computeHeuristicMatches(targetItem, candidateItems) {
@@ -313,7 +375,7 @@ function computeHeuristicMatches(targetItem, candidateItems) {
         targetItem.building &&
         candidate.building.toLowerCase() === targetItem.building.toLowerCase()
       ) {
-        score += 20
+        score += 15
         reasons.push(`Same campus area (${candidate.building})`)
       }
 
@@ -335,12 +397,28 @@ function computeHeuristicMatches(targetItem, candidateItems) {
         reasons.push(`Matching keywords: ${shared.slice(0, 4).join(', ')}`)
       }
 
+      const distanceMeters = haversineDistanceMeters(
+        targetItem.latitude,
+        targetItem.longitude,
+        candidate.latitude,
+        candidate.longitude,
+      )
+      // Proximity assists ranking only when at least one attribute/category signal exists
+      if (distanceMeters !== null && score > 0) {
+        if (distanceMeters <= 150) score += 20
+        else if (distanceMeters <= 500) score += 14
+        else if (distanceMeters <= 1500) score += 8
+        else if (distanceMeters <= 3000) score += 4
+        reasons.push(`${formatDistance(distanceMeters)} apart`)
+      }
+
       const cappedScore = Math.min(95, score)
       return {
         itemId: candidate.id,
         matchScore: cappedScore,
         confidence: cappedScore >= 75 ? 'high' : cappedScore >= 50 ? 'medium' : 'low',
         reason: reasons.join('; ') || 'Partial attribute overlap',
+        ...(distanceMeters !== null ? { distanceMeters } : {}),
         item: sanitizeMatchCandidate(candidate),
       }
     })
@@ -394,6 +472,7 @@ export async function rankItemMatches(targetItem, candidateItems) {
   const slicedCandidates = candidateItems.slice(0, 25)
   const prompt = `You are the Matching Agent for FindIt AI, a college campus Lost & Found platform.
 Compare the TARGET item against the CANDIDATE opposite-type items and return the top potential matches (score >= 40, up to 5 items).
+Use geographical proximity (distanceMeters / proximitySignal) as an additional signal alongside category, description, color, brand, and timestamps—remember items can be moved, so proximity must never be the sole criterion. Never output raw latitude/longitude coordinates in the reason text.
 Return ONLY valid JSON:
 {
   "matches": [
@@ -410,7 +489,11 @@ TARGET ITEM:
 ${JSON.stringify(summarizeItemForMatching(targetItem), null, 2)}
 
 CANDIDATE ITEMS:
-${JSON.stringify(slicedCandidates.map(summarizeItemForMatching), null, 2)}`
+${JSON.stringify(
+  slicedCandidates.map((c) => summarizeItemForMatching(c, targetItem)),
+  null,
+  2,
+)}`
 
   try {
     const response = await runGeminiGenerate(client, {
@@ -435,6 +518,12 @@ ${JSON.stringify(slicedCandidates.map(summarizeItemForMatching), null, 2)}`
         const candidate = candidateMap.get(match.itemId)
         if (!candidate) return null
         const score = Math.max(0, Math.min(100, Number(match.matchScore) || 0))
+        const distanceMeters = haversineDistanceMeters(
+          targetItem.latitude,
+          targetItem.longitude,
+          candidate.latitude,
+          candidate.longitude,
+        )
         return {
           itemId: match.itemId,
           matchScore: score,
@@ -449,6 +538,7 @@ ${JSON.stringify(slicedCandidates.map(summarizeItemForMatching), null, 2)}`
                   ? 'medium'
                   : 'low',
           reason: String(match.reason || 'AI semantic similarity match'),
+          ...(distanceMeters !== null ? { distanceMeters } : {}),
           item: sanitizeMatchCandidate(candidate),
         }
       })
@@ -641,14 +731,15 @@ export async function listAiMatchesForUser(user) {
     { data: foundItems },
     { data: lostImages },
     { data: foundImages },
+    { data: approvedClaims },
   ] = await Promise.all([
     supabase
       .from('lost_items')
-      .select('id, reporter_id, title, description, category, color, brand, tags, building, location_name, event_date, status, created_at')
+      .select('*')
       .in('id', lostIds),
     supabase
       .from('found_items')
-      .select('id, reporter_id, title, description, category, color, brand, tags, building, location_name, event_date, status, created_at')
+      .select('*')
       .in('id', foundIds),
     supabase
       .from('item_images')
@@ -660,7 +751,16 @@ export async function listAiMatchesForUser(user) {
       .select('found_item_id, storage_path, is_primary')
       .eq('item_type', 'found')
       .in('found_item_id', foundIds),
+    supabase
+      .from('ownership_claims')
+      .select('lost_item_id, found_item_id')
+      .eq('claimant_id', user.id)
+      .eq('status', 'approved'),
   ])
+
+  const approvedItemIds = new Set(
+    (approvedClaims || []).flatMap((c) => [c.lost_item_id, c.found_item_id]).filter(Boolean),
+  )
 
   const buildImageMap = async (imgs, keyCol) => {
     const chosen = new Map()
@@ -682,9 +782,9 @@ export async function listAiMatchesForUser(user) {
     buildImageMap(foundImages, 'found_item_id'),
   ])
 
-  const mapSummary = (row, type, imgMap) =>
+  const mapRaw = (row, type, imgMap) =>
     row
-      ? sanitizeMatchCandidate({
+      ? {
           id: row.id,
           type,
           reporterId: row.reporter_id,
@@ -696,37 +796,71 @@ export async function listAiMatchesForUser(user) {
           tags: row.tags || [],
           building: row.building || '',
           locationName: row.location_name || '',
+          locationDescription: row.location_description || '',
+          latitude:
+            row.latitude !== undefined && row.latitude !== null ? Number(row.latitude) : null,
+          longitude:
+            row.longitude !== undefined && row.longitude !== null
+              ? Number(row.longitude)
+              : null,
+          ...(type === 'found'
+            ? {
+                recoveryLocationStatus:
+                  row.recovery_location_status || 'at_found_location',
+                recoveryLatitude:
+                  row.recovery_latitude !== undefined && row.recovery_latitude !== null
+                    ? Number(row.recovery_latitude)
+                    : null,
+                recoveryLongitude:
+                  row.recovery_longitude !== undefined && row.recovery_longitude !== null
+                    ? Number(row.recovery_longitude)
+                    : null,
+                recoveryLocationDescription: row.recovery_location_description || '',
+              }
+            : {}),
           eventDate: row.event_date,
           status: row.status,
           imageUrl: imgMap.get(row.id) || '',
           createdAt: row.created_at,
-        })
+        }
       : null
 
-  const lostMap = new Map((lostItems || []).map((r) => [r.id, mapSummary(r, 'lost', lostUrlMap)]))
-  const foundMap = new Map(
-    (foundItems || []).map((r) => [r.id, mapSummary(r, 'found', foundUrlMap)]),
+  const lostRawMap = new Map((lostItems || []).map((r) => [r.id, mapRaw(r, 'lost', lostUrlMap)]))
+  const foundRawMap = new Map(
+    (foundItems || []).map((r) => [r.id, mapRaw(r, 'found', foundUrlMap)]),
   )
 
   return rows
     .filter((row) => {
-      const lost = lostMap.get(row.lost_item_id)
-      const found = foundMap.get(row.found_item_id)
+      const lost = lostRawMap.get(row.lost_item_id)
+      const found = foundRawMap.get(row.found_item_id)
       if (!lost || !found) return false
       return canUserAccessAiMatch(
         { lostReporterId: lost.reporterId, foundReporterId: found.reporterId },
         user,
       )
     })
-    .map((row) => ({
-      id: row.id,
-      matchScore: row.match_score,
-      confidence: row.confidence,
-      reason: row.reason,
-      matchSource: row.match_source,
-      createdAt: row.created_at,
-      lostItem: lostMap.get(row.lost_item_id),
-      foundItem: foundMap.get(row.found_item_id),
-    }))
+    .map((row) => {
+      const rawLost = lostRawMap.get(row.lost_item_id)
+      const rawFound = foundRawMap.get(row.found_item_id)
+      const distanceMeters = haversineDistanceMeters(
+        rawLost.latitude,
+        rawLost.longitude,
+        rawFound.latitude,
+        rawFound.longitude,
+      )
+
+      return {
+        id: row.id,
+        matchScore: row.match_score,
+        confidence: row.confidence,
+        reason: row.reason,
+        matchSource: row.match_source,
+        distanceMeters,
+        createdAt: row.created_at,
+        lostItem: sanitizeMatchCandidate(rawLost, user, approvedItemIds.has(rawLost.id)),
+        foundItem: sanitizeMatchCandidate(rawFound, user, approvedItemIds.has(rawFound.id)),
+      }
+    })
     .sort((a, b) => b.matchScore - a.matchScore)
 }

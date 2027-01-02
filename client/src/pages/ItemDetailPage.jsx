@@ -3,6 +3,7 @@ import {
   Calendar,
   CheckCircle2,
   ExternalLink,
+  Info,
   Loader2,
   MapPin,
   Navigation,
@@ -15,34 +16,36 @@ import {
   User,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import GpsLocationPicker from '../components/map/GpsLocationPicker'
+import ItemLocationMap from '../components/map/ItemLocationMap'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
-import { CAMPUS_ZONES, ITEM_CATEGORIES } from '../constants/campus'
+import { ITEM_CATEGORIES } from '../constants/campus'
 import { useAuth } from '../context/useAuth'
 import { useToast } from '../context/useToast'
 import {
   deleteItem,
   fetchAiMatches,
   fetchItemById,
-  fetchLocations,
   submitClaim,
   updateItem,
+  updateItemRecoveryLocation,
 } from '../services/api'
 import {
   buildGoogleMapsDirectionsUrl,
   buildGoogleMapsSearchUrl,
+  hasGeoCoordinates,
+  hasRecoveryGeoCoordinates,
 } from '../utils/mapHelpers'
 
 function ItemDetailPage() {
   const { id } = useParams()
-  const [searchParams] = useSearchParams()
   const { user, isAdmin } = useAuth()
   const { pushToast } = useToast()
   const navigate = useNavigate()
   const location = useLocation()
 
   const [item, setItem] = useState(null)
-  const [zones, setZones] = useState(CAMPUS_ZONES)
   const [loadedId, setLoadedId] = useState(null)
   const [error, setError] = useState('')
 
@@ -53,33 +56,40 @@ function ItemDetailPage() {
   const [matchError, setMatchError] = useState('')
   const [matching, setMatching] = useState(false)
 
-  const [editing, setEditing] = useState(searchParams.get('edit') === '1')
+  const [editing, setEditing] = useState(
+    () => new URLSearchParams(location.search).get('edit') === '1',
+  )
   const [editForm, setEditForm] = useState({
     title: '',
     category: 'Other',
     color: '',
     brand: '',
-    building: '',
     locationName: '',
+    locationDescription: '',
     description: '',
   })
   const [savingEdit, setSavingEdit] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
+  const [editingRecovery, setEditingRecovery] = useState(false)
+  const [savingRecovery, setSavingRecovery] = useState(false)
+  const [recoveryForm, setRecoveryForm] = useState({
+    recoveryLocationStatus: 'moved_to_safe_location',
+    locationName: '',
+    locationDescription: '',
+    latitude: null,
+    longitude: null,
+    accuracy: null,
+    capturedAt: null,
+    source: 'manual',
+  })
+
   const [verificationAnswer, setVerificationAnswer] = useState('')
   const [claimMessage, setClaimMessage] = useState('')
   const [claimSubmitting, setClaimSubmitting] = useState(false)
   const [claimSuccess, setClaimSuccess] = useState('')
   const [claimError, setClaimError] = useState('')
-
-  useEffect(() => {
-    fetchLocations()
-      .then((list) => {
-        if (list.length > 0) setZones(list)
-      })
-      .catch(() => {})
-  }, [])
 
   useEffect(() => {
     let active = true
@@ -92,8 +102,8 @@ function ItemDetailPage() {
             category: data.category || 'Other',
             color: data.color || '',
             brand: data.brand || '',
-            building: data.building || CAMPUS_ZONES[0].name,
-            locationName: data.locationName || '',
+            locationName: data.locationName || data.building || '',
+            locationDescription: data.locationDescription || '',
             description: data.description || '',
           })
           setError('')
@@ -205,6 +215,55 @@ function ItemDetailPage() {
     }
   }
 
+  const handleSaveRecoveryLocation = async (e) => {
+    e.preventDefault()
+    if (savingRecovery) return
+    setSavingRecovery(true)
+    try {
+      const desc = [recoveryForm.locationName, recoveryForm.locationDescription]
+        .filter(Boolean)
+        .join(' — ')
+      const res = await updateItemRecoveryLocation(item.id, {
+        recoveryLocationStatus: recoveryForm.recoveryLocationStatus,
+        recoveryLatitude: recoveryForm.latitude,
+        recoveryLongitude: recoveryForm.longitude,
+        recoveryLocationDescription: desc,
+      })
+      setItem(res.item)
+      setEditingRecovery(false)
+      pushToast({
+        type: 'success',
+        title: 'Recovery Location Updated',
+        message: res.schemaMigrationPending
+          ? 'Apply additive migration 202701020001 to persist separate recovery coordinates in Postgres.'
+          : 'Authorized recovery location updated without altering original found coordinates.',
+      })
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Update Failed',
+        message: err.response?.data?.error || 'Could not update recovery location.',
+      })
+    } finally {
+      setSavingRecovery(false)
+    }
+  }
+
+  const startRecoveryEdit = () => {
+    setRecoveryForm({
+      recoveryLocationStatus:
+        item.recoveryLocationStatus || 'moved_to_safe_location',
+      locationName: '',
+      locationDescription: item.recoveryLocationDescription || '',
+      latitude: item.recoveryLatitude ?? item.latitude ?? null,
+      longitude: item.recoveryLongitude ?? item.longitude ?? null,
+      accuracy: null,
+      capturedAt: null,
+      source: 'manual',
+    })
+    setEditingRecovery(true)
+  }
+
   if (loading) {
     return (
       <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -232,19 +291,49 @@ function ItemDetailPage() {
 
   const canManage = Boolean(user?.id && (user.id === item.reporterId || isAdmin))
   const isOwner = Boolean(user?.id && user.id === item.reporterId)
-  const matchedZone = zones.find((z) => z.name === item.building)
-  const lat = item.latitude ?? matchedZone?.latitude
-  const lng = item.longitude ?? matchedZone?.longitude
-  const searchUrl = buildGoogleMapsSearchUrl({
-    latitude: lat,
-    longitude: lng,
-    query: matchedZone?.googleMapsQuery || item.building,
-  })
-  const directionsUrl = buildGoogleMapsDirectionsUrl({
-    latitude: lat,
-    longitude: lng,
-    destination: matchedZone?.googleMapsQuery || item.building,
-  })
+  const isHandedOver =
+    item.type === 'found' && item.recoveryLocationStatus === 'handed_over'
+  const isMovedToSafeLocation =
+    item.type === 'found' && item.recoveryLocationStatus === 'moved_to_safe_location'
+  const hasRecoveryCoords = hasRecoveryGeoCoordinates(item)
+
+  const searchUrl = item.exactLocationAuthorized
+    ? buildGoogleMapsSearchUrl({
+        latitude: item.latitude,
+        longitude: item.longitude,
+        query: item.locationName || item.building,
+      })
+    : item.locationName || item.building
+      ? buildGoogleMapsSearchUrl({ query: item.locationName || item.building })
+      : ''
+
+  // Direct pickup walking directions only appear when authorized, not yet handed over,
+  // and — if moved — point only to the updated recovery location rather than the old found spot.
+  const directionsUrl =
+    item.exactLocationAuthorized && !isHandedOver && !isMovedToSafeLocation
+      ? buildGoogleMapsDirectionsUrl({
+          latitude: item.latitude,
+          longitude: item.longitude,
+          destination: item.locationName || item.building,
+          travelMode: 'walking',
+        })
+      : ''
+
+  const recoveryDirectionsUrl =
+    item.exactLocationAuthorized && !isHandedOver && hasRecoveryCoords
+      ? buildGoogleMapsDirectionsUrl({
+          latitude: item.recoveryLatitude,
+          longitude: item.recoveryLongitude,
+          travelMode: 'walking',
+        })
+      : ''
+  const recoverySearchUrl =
+    item.exactLocationAuthorized && !isHandedOver && hasRecoveryCoords
+      ? buildGoogleMapsSearchUrl({
+          latitude: item.recoveryLatitude,
+          longitude: item.recoveryLongitude,
+        })
+      : ''
 
   return (
     <div className="space-y-6">
@@ -317,19 +406,15 @@ function ItemDetailPage() {
                         </option>
                       ))}
                     </select>
-                    <select
-                      value={editForm.building}
+                    <input
+                      type="text"
+                      value={editForm.locationName}
                       onChange={(e) =>
-                        setEditForm({ ...editForm, building: e.target.value })
+                        setEditForm({ ...editForm, locationName: e.target.value })
                       }
+                      placeholder="Location / Landmark Name"
                       className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                    >
-                      {zones.map((zone) => (
-                        <option key={zone.shortCode || zone.name} value={zone.name}>
-                          {zone.name}
-                        </option>
-                      ))}
-                    </select>
+                    />
                     <input
                       type="text"
                       value={editForm.color}
@@ -347,11 +432,11 @@ function ItemDetailPage() {
                   </div>
                   <input
                     type="text"
-                    value={editForm.locationName}
+                    value={editForm.locationDescription}
                     onChange={(e) =>
-                      setEditForm({ ...editForm, locationName: e.target.value })
+                      setEditForm({ ...editForm, locationDescription: e.target.value })
                     }
-                    placeholder="General spot note"
+                    placeholder="Spot details / landmark notes"
                     className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                   />
                   <textarea
@@ -392,20 +477,15 @@ function ItemDetailPage() {
               )}
 
               <div className="mt-6 grid gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm dark:border-slate-800 dark:bg-slate-950 sm:grid-cols-2">
-                <Link
-                  to={
-                    item.building
-                      ? `/map?building=${encodeURIComponent(item.building)}`
-                      : '/map'
-                  }
-                  className="flex items-center gap-2 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
-                >
-                  <MapPin className="h-4 w-4 shrink-0" />
+                <div className="flex items-center gap-2 font-medium text-slate-800 dark:text-slate-200">
+                  <MapPin className="h-4 w-4 shrink-0 text-indigo-500" />
                   <span>
-                    {item.building || 'Campus Grounds'}
-                    {item.locationName ? ` • ${item.locationName}` : ''}
+                    {item.locationDescription ||
+                      item.locationName ||
+                      item.building ||
+                      'Reported Location'}
                   </span>
-                </Link>
+                </div>
                 <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
                   <Calendar className="h-4 w-4 text-indigo-500" />
                   <span>Date: {item.eventDate || item.createdAt?.slice(0, 10)}</span>
@@ -421,29 +501,220 @@ function ItemDetailPage() {
                 )}
               </div>
 
-              {(searchUrl || directionsUrl) && (
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {searchUrl && (
-                    <a
-                      href={searchUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      Open in Google Maps
-                    </a>
+              {/* Location Privacy & Exact Coordinates Box */}
+              <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs dark:border-slate-800 dark:bg-slate-950">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {item.type === 'found'
+                      ? 'Original Found Location (Fixed)'
+                      : 'Reported Lost Location'}
+                  </span>
+                  {item.exactLocationAuthorized ? (
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                      Exact Access Authorized
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                      Approximate Privacy Mode
+                    </span>
                   )}
-                  {directionsUrl && (
-                    <a
-                      href={directionsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+                </div>
+
+                {item.exactLocationAuthorized && hasGeoCoordinates(item) ? (
+                  <p className="mt-1.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                    {item.latitude}, {item.longitude}
+                    {item.locationSource ? ` • source: ${item.locationSource}` : ''}
+                    {typeof item.locationAccuracy === 'number'
+                      ? ` • ±${Math.round(item.locationAccuracy)} m`
+                      : ''}
+                  </p>
+                ) : (
+                  <p className="mt-1.5 text-slate-600 dark:text-slate-400">
+                    Exact GPS coordinates are hidden until ownership verification is
+                    approved by the reporter or an administrator.
+                  </p>
+                )}
+
+                {(hasGeoCoordinates(item) ||
+                  (item.type === 'found' &&
+                    item.exactLocationAuthorized &&
+                    hasRecoveryGeoCoordinates(item))) && (
+                  <div className="mt-3">
+                    <ItemLocationMap item={item} />
+                  </div>
+                )}
+
+                {(searchUrl || directionsUrl) && (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {searchUrl && (
+                      <a
+                        href={searchUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        {item.exactLocationAuthorized
+                          ? 'View Exact Spot in Google Maps'
+                          : 'View General Area in Google Maps'}
+                      </a>
+                    )}
+                    {directionsUrl && (
+                      <a
+                        href={directionsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+                      >
+                        <Navigation className="h-3.5 w-3.5" />
+                        Get Directions in Google Maps
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Separate Authorized Recovery Location Section (Found items) */}
+              {item.type === 'found' && (
+                <div className="mt-4 rounded-2xl border border-purple-200 bg-purple-50/50 p-4 text-xs dark:border-purple-500/30 dark:bg-purple-500/5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-purple-900 dark:text-purple-200">
+                      Current Recovery / Handover Location
+                    </span>
+                    <span className="rounded-full bg-purple-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-purple-800 dark:bg-purple-500/20 dark:text-purple-200">
+                      {(item.recoveryLocationStatus || 'at_found_location').replaceAll('_', ' ')}
+                    </span>
+                  </div>
+
+                  {isMovedToSafeLocation && (
+                    <p className="mt-2 flex items-start gap-1.5 text-amber-800 dark:text-amber-300">
+                      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        Item was moved from its original found spot to a secure handover
+                        location. Directions point to this updated recovery spot.
+                      </span>
+                    </p>
+                  )}
+
+                  {isHandedOver && (
+                    <p className="mt-2 flex items-start gap-1.5 font-semibold text-emerald-800 dark:text-emerald-300">
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        This item has already been handed over to its rightful owner; recovery
+                        directions are disabled.
+                      </span>
+                    </p>
+                  )}
+
+                  {item.exactLocationAuthorized ? (
+                    <>
+                      {item.recoveryLocationDescription && (
+                        <p className="mt-2 text-slate-700 dark:text-slate-300">
+                          {item.recoveryLocationDescription}
+                        </p>
+                      )}
+                      {hasRecoveryCoords && (
+                        <p className="mt-1 font-mono text-[11px] text-purple-700 dark:text-purple-300">
+                          {item.recoveryLatitude}, {item.recoveryLongitude}
+                        </p>
+                      )}
+                      {(recoverySearchUrl || recoveryDirectionsUrl) && (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          {recoveryDirectionsUrl && (
+                            <a
+                              href={recoveryDirectionsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 px-3.5 py-2 font-semibold text-white hover:bg-purple-500"
+                            >
+                              <Navigation className="h-3.5 w-3.5" />
+                              Get Directions in Google Maps
+                            </a>
+                          )}
+                          {recoverySearchUrl && (
+                            <a
+                              href={recoverySearchUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-white px-3 py-2 font-semibold text-purple-800 hover:bg-purple-50 dark:border-purple-500/40 dark:bg-slate-900 dark:text-purple-200"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              View Recovery Spot
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <p className="mt-2 text-slate-600 dark:text-slate-400">
+                      Exact recovery location coordinates remain private until an ownership
+                      claim is approved.
+                    </p>
+                  )}
+
+                  {canManage && !editingRecovery && (
+                    <button
+                      type="button"
+                      onClick={startRecoveryEdit}
+                      className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-purple-300 bg-white px-3 py-1.5 font-semibold text-purple-700 hover:bg-purple-50 dark:border-purple-500/40 dark:bg-slate-900 dark:text-purple-300"
                     >
-                      <Navigation className="h-3.5 w-3.5" />
-                      Get Directions
-                    </a>
+                      <MapPin className="h-3.5 w-3.5" />
+                      Update Recovery / Handover Location
+                    </button>
+                  )}
+
+                  {canManage && editingRecovery && (
+                    <form
+                      onSubmit={handleSaveRecoveryLocation}
+                      className="mt-4 space-y-3 border-t border-purple-200 pt-4 dark:border-purple-500/30"
+                    >
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Recovery Status
+                        </label>
+                        <select
+                          value={recoveryForm.recoveryLocationStatus}
+                          onChange={(e) =>
+                            setRecoveryForm({
+                              ...recoveryForm,
+                              recoveryLocationStatus: e.target.value,
+                            })
+                          }
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        >
+                          <option value="at_found_location">
+                            Still at original found location
+                          </option>
+                          <option value="moved_to_safe_location">
+                            Moved to safe recovery office / desk
+                          </option>
+                          <option value="handed_over">Handed over to owner</option>
+                        </select>
+                      </div>
+
+                      <GpsLocationPicker
+                        mode="recovery"
+                        value={recoveryForm}
+                        onChange={setRecoveryForm}
+                      />
+
+                      <div className="flex gap-2">
+                        <button
+                          type="submit"
+                          disabled={savingRecovery}
+                          className="rounded-xl bg-purple-600 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-500 disabled:opacity-50"
+                        >
+                          {savingRecovery ? 'Saving...' : 'Save Recovery Location'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingRecovery(false)}
+                          className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-300"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
                   )}
                 </div>
               )}

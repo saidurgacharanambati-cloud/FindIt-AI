@@ -8,7 +8,6 @@ import {
   FolderKanban,
   LayoutDashboard,
   LogOut,
-  MapPin,
   Menu,
   PlusCircle,
   Search,
@@ -31,7 +30,6 @@ import ThemeToggle from './ui/ThemeToggle'
 const SIDEBAR_LINKS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/explore', label: 'Explore Items', icon: Search },
-  { to: '/map', label: 'Campus Map', icon: MapPin },
   { to: '/report', label: 'Report Item', icon: PlusCircle },
   { to: '/my-reports', label: 'My Reports', icon: FolderKanban },
   { to: '/ai-matches', label: 'AI Matches', icon: Sparkles },
@@ -44,7 +42,6 @@ const SIDEBAR_LINKS = [
 const ROUTE_TITLES = [
   { prefix: '/dashboard', title: 'Dashboard', parent: 'Workspace' },
   { prefix: '/explore', title: 'Explore Items', parent: 'Discovery' },
-  { prefix: '/map', title: 'Campus Map', parent: 'Discovery' },
   { prefix: '/report', title: 'Report Item', parent: 'Actions' },
   { prefix: '/my-reports', title: 'My Reports', parent: 'Workspace' },
   { prefix: '/ai-matches', title: 'AI Matches', parent: 'Intelligence' },

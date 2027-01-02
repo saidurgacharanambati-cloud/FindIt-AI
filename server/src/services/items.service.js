@@ -1,5 +1,11 @@
 import { getSupabaseAdmin } from '../config/supabase.js'
 import { HttpError } from '../middleware/error.middleware.js'
+import {
+  approximateCoordinate,
+  parseAccuracyMeters,
+  parseCapturedAt,
+  parseLocationSource,
+} from '../utils/geo.js'
 import { ITEM_CATEGORIES, orchestrateNewItemAgents } from './ai.service.js'
 import {
   createSignedImageUrl,
@@ -9,105 +15,6 @@ import {
 
 const VALID_TYPES = new Set(['lost', 'found'])
 const VALID_STATUSES = new Set(['open', 'matched', 'resolved'])
-
-const FALLBACK_CAMPUS_LOCATIONS = [
-  {
-    shortCode: 'LIB',
-    name: 'Central Library',
-    description: 'Reading halls, study pods, and main circulation desk',
-    gridX: 46,
-    gridY: 32,
-    latitude: null,
-    longitude: null,
-    isVerifiedCoordinate: false,
-    googleMapsQuery: '',
-    isActive: true,
-  },
-  {
-    shortCode: 'SUN',
-    name: 'Student Union',
-    description: 'Campus lounge, club offices, and info counter',
-    gridX: 30,
-    gridY: 56,
-    latitude: null,
-    longitude: null,
-    isVerifiedCoordinate: false,
-    googleMapsQuery: '',
-    isActive: true,
-  },
-  {
-    shortCode: 'ENG',
-    name: 'Engineering Block A',
-    description: 'Computer science labs, auditorium, and atrium',
-    gridX: 72,
-    gridY: 28,
-    latitude: null,
-    longitude: null,
-    isVerifiedCoordinate: false,
-    googleMapsQuery: '',
-    isActive: true,
-  },
-  {
-    shortCode: 'SCI',
-    name: 'Science & Labs Wing',
-    description: 'Chemistry, physics, and innovation labs',
-    gridX: 76,
-    gridY: 58,
-    latitude: null,
-    longitude: null,
-    isVerifiedCoordinate: false,
-    googleMapsQuery: '',
-    isActive: true,
-  },
-  {
-    shortCode: 'CAF',
-    name: 'Main Cafeteria',
-    description: 'Dining court, coffee kiosk, and outdoor patio',
-    gridX: 50,
-    gridY: 74,
-    latitude: null,
-    longitude: null,
-    isVerifiedCoordinate: false,
-    googleMapsQuery: '',
-    isActive: true,
-  },
-  {
-    shortCode: 'LHC',
-    name: 'Lecture Hall Complex',
-    description: 'Main lecture theaters and seminar rooms',
-    gridX: 18,
-    gridY: 38,
-    latitude: null,
-    longitude: null,
-    isVerifiedCoordinate: false,
-    googleMapsQuery: '',
-    isActive: true,
-  },
-  {
-    shortCode: 'SPT',
-    name: 'Sports Complex',
-    description: 'Gymnasium, lockers, and track field',
-    gridX: 24,
-    gridY: 16,
-    latitude: null,
-    longitude: null,
-    isVerifiedCoordinate: false,
-    googleMapsQuery: '',
-    isActive: true,
-  },
-  {
-    shortCode: 'HST',
-    name: 'Hostel Courtyard',
-    description: 'Residential quad and shuttle stop',
-    gridX: 74,
-    gridY: 82,
-    latitude: null,
-    longitude: null,
-    isVerifiedCoordinate: false,
-    googleMapsQuery: '',
-    isActive: true,
-  },
-]
 
 function requireSupabase() {
   const supabase = getSupabaseAdmin()
@@ -170,7 +77,11 @@ export function parseGeoPair(rawLat, rawLng) {
   }
 }
 
-export function sanitizeItemCoordinatesForViewer(row, viewer) {
+export function sanitizeItemCoordinatesForViewer(
+  row,
+  viewer,
+  { exact = true } = {},
+) {
   if (!viewer?.id) {
     return {
       coordinates: null,
@@ -178,20 +89,33 @@ export function sanitizeItemCoordinatesForViewer(row, viewer) {
       longitude: null,
     }
   }
+  const rawLat =
+    row.latitude !== undefined && row.latitude !== null ? Number(row.latitude) : null
+  const rawLng =
+    row.longitude !== undefined && row.longitude !== null ? Number(row.longitude) : null
+
+  if (!exact) {
+    return {
+      coordinates: null,
+      latitude: approximateCoordinate(rawLat),
+      longitude: approximateCoordinate(rawLng),
+    }
+  }
+
   return {
     coordinates:
       row.coord_x !== null && row.coord_y !== null
         ? { x: Number(row.coord_x), y: Number(row.coord_y) }
         : null,
-    latitude:
-      row.latitude !== undefined && row.latitude !== null
-        ? Number(row.latitude)
-        : null,
-    longitude:
-      row.longitude !== undefined && row.longitude !== null
-        ? Number(row.longitude)
-        : null,
+    latitude: rawLat,
+    longitude: rawLng,
   }
+}
+
+export function canViewerSeeExactLocation(row, viewer, approvedItemIds = null) {
+  if (!viewer?.id) return false
+  if (viewer.role === 'admin' || viewer.id === row.reporter_id) return true
+  return Boolean(approvedItemIds && approvedItemIds.has(row.id))
 }
 
 function isMissingGeoColumnError(error) {
@@ -218,7 +142,7 @@ async function hydrateItems(supabase, rows, type, viewer = null, includePrivateH
   const reporterIds = [...new Set(rows.map((r) => r.reporter_id))]
   const idColumn = type === 'lost' ? 'lost_item_id' : 'found_item_id'
 
-  const [{ data: profiles }, { data: images }, { data: questions }] = await Promise.all([
+  const queries = [
     supabase
       .from('profiles')
       .select('id, full_name, email')
@@ -233,7 +157,26 @@ async function hydrateItems(supabase, rows, type, viewer = null, includePrivateH
       .select('id, question_text, expected_answer_hint, lost_item_id, found_item_id, created_at')
       .eq('item_type', type)
       .in(idColumn, ids),
-  ])
+  ]
+
+  if (viewer?.id && viewer.role !== 'admin' && viewer.id !== '__internal_matcher__') {
+    queries.push(
+      supabase
+        .from('ownership_claims')
+        .select(`${idColumn}`)
+        .eq('claimant_id', viewer.id)
+        .eq('status', 'approved')
+        .eq('item_type', type)
+        .in(idColumn, ids),
+    )
+  }
+
+  const [{ data: profiles }, { data: images }, { data: questions }, approvedRes] =
+    await Promise.all(queries)
+
+  const approvedItemIds = new Set(
+    (approvedRes?.data || []).map((row) => row[idColumn]).filter(Boolean),
+  )
 
   const profileMap = new Map((profiles || []).map((p) => [p.id, p]))
   const imageMap = new Map()
@@ -262,6 +205,16 @@ async function hydrateItems(supabase, rows, type, viewer = null, includePrivateH
         includePrivateHints ||
         (viewer && (viewer.id === row.reporter_id || viewer.role === 'admin'))
       const canSeeEmail = canViewerSeeReporterEmail(viewer, row.reporter_id)
+      const isExactLocationAuthorized = canViewerSeeExactLocation(
+        row,
+        viewer,
+        approvedItemIds,
+      )
+      const sanitizedCoords = sanitizeItemCoordinatesForViewer(row, viewer, {
+        exact: isExactLocationAuthorized,
+      })
+      const hasAnyCoords =
+        sanitizedCoords.latitude !== null && sanitizedCoords.longitude !== null
 
       return {
         id: row.id,
@@ -275,8 +228,47 @@ async function hydrateItems(supabase, rows, type, viewer = null, includePrivateH
         tags: row.tags || [],
         building: row.building || '',
         locationName: viewer?.id ? row.location_name || '' : '',
+        locationDescription: viewer?.id ? row.location_description || '' : '',
         locationId: row.location_id || null,
-        ...sanitizeItemCoordinatesForViewer(row, viewer),
+        ...sanitizedCoords,
+        exactLocationAuthorized: isExactLocationAuthorized,
+        isApproximateLocation: Boolean(
+          viewer?.id && !isExactLocationAuthorized && hasAnyCoords,
+        ),
+        locationAccuracy:
+          isExactLocationAuthorized &&
+          row.location_accuracy !== undefined &&
+          row.location_accuracy !== null
+            ? Number(row.location_accuracy)
+            : null,
+        locationCapturedAt: isExactLocationAuthorized
+          ? row.location_captured_at || null
+          : null,
+        locationSource: isExactLocationAuthorized ? row.location_source || null : null,
+        ...(type === 'found'
+          ? {
+              recoveryLocationStatus:
+                row.recovery_location_status || 'at_found_location',
+              recoveryLatitude:
+                isExactLocationAuthorized &&
+                row.recovery_latitude !== undefined &&
+                row.recovery_latitude !== null
+                  ? Number(row.recovery_latitude)
+                  : null,
+              recoveryLongitude:
+                isExactLocationAuthorized &&
+                row.recovery_longitude !== undefined &&
+                row.recovery_longitude !== null
+                  ? Number(row.recovery_longitude)
+                  : null,
+              recoveryLocationDescription: isExactLocationAuthorized
+                ? row.recovery_location_description || ''
+                : '',
+              recoveryLocationUpdatedAt: isExactLocationAuthorized
+                ? row.recovery_location_updated_at || null
+                : null,
+            }
+          : {}),
         eventDate: row.event_date,
         verificationQuestion: question?.question_text || '',
         verificationQuestionId: question?.id || null,
@@ -293,48 +285,6 @@ async function hydrateItems(supabase, rows, type, viewer = null, includePrivateH
       }
     }),
   )
-}
-
-export async function getCampusLocations() {
-  const supabase = getSupabaseAdmin()
-  if (!supabase) {
-    return {
-      configured: false,
-      locations: FALLBACK_CAMPUS_LOCATIONS,
-    }
-  }
-
-  const { data, error } = await supabase
-    .from('campus_locations')
-    .select('*')
-    .eq('is_active', true)
-    .order('name', { ascending: true })
-
-  if (error || !data?.length) {
-    return {
-      configured: !error,
-      locations: FALLBACK_CAMPUS_LOCATIONS,
-    }
-  }
-
-  return {
-    configured: true,
-    locations: data.map((loc) => ({
-      id: loc.id,
-      shortCode: loc.short_code,
-      name: loc.name,
-      description: loc.description,
-      gridX: Number(loc.grid_x),
-      gridY: Number(loc.grid_y),
-      latitude:
-        loc.latitude !== undefined && loc.latitude !== null ? Number(loc.latitude) : null,
-      longitude:
-        loc.longitude !== undefined && loc.longitude !== null ? Number(loc.longitude) : null,
-      isVerifiedCoordinate: Boolean(loc.is_verified_coordinate),
-      googleMapsQuery: loc.google_maps_query || '',
-      isActive: loc.is_active !== false,
-    })),
-  }
 }
 
 export async function getCampusStats() {
@@ -501,7 +451,10 @@ export async function getItemById(id, viewer = null, options = {}) {
 
 export async function listOppositeOpenItems(item) {
   const oppositeType = item.type === 'lost' ? 'found' : 'lost'
-  const items = await listItems({ type: oppositeType, status: 'open', limit: 40 })
+  const items = await listItems(
+    { type: oppositeType, status: 'open', limit: 40 },
+    { id: '__internal_matcher__', role: 'admin' },
+  )
   return items.filter((candidate) => candidate.id !== item.id)
 }
 
@@ -522,34 +475,22 @@ export async function createItem(body, file, user) {
   const category = ITEM_CATEGORIES.includes(body.category) ? body.category : 'Other'
   const building = String(body.building || '').trim().slice(0, 80)
 
-  let locationId = null
-  let coordX = parseCoord(body.coordX)
-  let coordY = parseCoord(body.coordY)
-  let { latitude, longitude } = parseGeoPair(body.latitude, body.longitude)
-
-  if (building) {
-    const { data: loc } = await supabase
-      .from('campus_locations')
-      .select('*')
-      .ilike('name', building)
-      .maybeSingle()
-
-    if (loc) {
-      locationId = loc.id
-      if (coordX === null) coordX = Number(loc.grid_x)
-      if (coordY === null) coordY = Number(loc.grid_y)
-      if (latitude === null && loc.latitude !== undefined && loc.latitude !== null) {
-        latitude = Number(loc.latitude)
-      }
-      if (longitude === null && loc.longitude !== undefined && loc.longitude !== null) {
-        longitude = Number(loc.longitude)
-      }
-    }
-  }
+  const coordX = parseCoord(body.coordX)
+  const coordY = parseCoord(body.coordY)
+  const { latitude, longitude } = parseGeoPair(body.latitude, body.longitude)
+  const locationAccuracy = parseAccuracyMeters(body.locationAccuracy)
+  const locationCapturedAt = parseCapturedAt(body.locationCapturedAt)
+  const locationSource = parseLocationSource(
+    body.locationSource,
+    latitude !== null && longitude !== null,
+  )
+  const locationDescription = String(body.locationDescription || '')
+    .trim()
+    .slice(0, 300)
 
   const basePayload = {
     reporter_id: user.id,
-    location_id: locationId,
+    location_id: null,
     title: title.slice(0, 120),
     description: description.slice(0, 2000),
     category,
@@ -564,25 +505,71 @@ export async function createItem(body, file, user) {
     status: 'open',
   }
 
-  const insertPayload =
+  const geoPayload =
     latitude !== null && longitude !== null
       ? { ...basePayload, latitude, longitude }
       : basePayload
 
+  const extendedPayload = {
+    ...geoPayload,
+    location_accuracy: locationAccuracy,
+    location_captured_at: locationCapturedAt,
+    location_source: locationSource,
+    location_description: locationDescription,
+  }
+
+  if (type === 'found') {
+    const VALID_RECOVERY_STATUSES = new Set([
+      'at_found_location',
+      'moved_to_safe_location',
+      'handed_over',
+    ])
+    const recoveryStatus = VALID_RECOVERY_STATUSES.has(body.recoveryLocationStatus)
+      ? body.recoveryLocationStatus
+      : 'at_found_location'
+    const { latitude: recLat, longitude: recLng } = parseGeoPair(
+      body.recoveryLatitude,
+      body.recoveryLongitude,
+    )
+    extendedPayload.recovery_location_status = recoveryStatus
+    if (recLat !== null && recLng !== null) {
+      extendedPayload.recovery_latitude = recLat
+      extendedPayload.recovery_longitude = recLng
+      extendedPayload.recovery_location_updated_at = new Date().toISOString()
+    }
+    if (body.recoveryLocationDescription) {
+      extendedPayload.recovery_location_description = String(
+        body.recoveryLocationDescription,
+      )
+        .trim()
+        .slice(0, 300)
+    }
+  }
+
   let { data: createdRow, error: insertError } = await supabase
     .from(tableForType(type))
-    .insert(insertPayload)
+    .insert(extendedPayload)
     .select()
     .single()
 
   if (insertError && isMissingGeoColumnError(insertError)) {
-    const retry = await supabase
+    const geoRetry = await supabase
+      .from(tableForType(type))
+      .insert(geoPayload)
+      .select()
+      .single()
+    createdRow = geoRetry.data
+    insertError = geoRetry.error
+  }
+
+  if (insertError && isMissingGeoColumnError(insertError)) {
+    const baseRetry = await supabase
       .from(tableForType(type))
       .insert(basePayload)
       .select()
       .single()
-    createdRow = retry.data
-    insertError = retry.error
+    createdRow = baseRetry.data
+    insertError = baseRetry.error
   }
 
   if (insertError) {
@@ -674,21 +661,56 @@ export async function updateItem(id, updates, user) {
 
   const hasGeoInput =
     updates.latitude !== undefined || updates.longitude !== undefined
-  let geoUpdates = { ...allowedUpdates }
+  if (
+    hasGeoInput &&
+    existing.type === 'found' &&
+    existing.latitude !== null &&
+    existing.longitude !== null &&
+    user.role !== 'admin'
+  ) {
+    throw new HttpError(
+      400,
+      'Original found-item location is fixed after submission. Use the recovery location update if the item was moved.',
+    )
+  }
+
+  let baseGeoUpdates = { ...allowedUpdates }
+  let extendedGeoUpdates = { ...allowedUpdates }
   if (hasGeoInput) {
     const { latitude: parsedLat, longitude: parsedLng } = parseGeoPair(
       updates.latitude,
       updates.longitude,
     )
-    geoUpdates = {
+    baseGeoUpdates = {
       ...allowedUpdates,
       latitude: parsedLat,
       longitude: parsedLng,
     }
+    extendedGeoUpdates = { ...baseGeoUpdates }
+    if (updates.locationAccuracy !== undefined) {
+      extendedGeoUpdates.location_accuracy = parseAccuracyMeters(updates.locationAccuracy)
+    }
+    if (updates.locationCapturedAt !== undefined) {
+      extendedGeoUpdates.location_captured_at = parseCapturedAt(updates.locationCapturedAt)
+    }
+    if (updates.locationSource !== undefined) {
+      extendedGeoUpdates.location_source = parseLocationSource(
+        updates.locationSource,
+        parsedLat !== null && parsedLng !== null,
+      )
+    }
+  }
+
+  if (typeof updates.locationDescription === 'string') {
+    extendedGeoUpdates.location_description = updates.locationDescription.trim().slice(0, 300)
   }
 
   const table = tableForType(existing.type)
-  let { error } = await supabase.from(table).update(geoUpdates).eq('id', id)
+  let { error } = await supabase.from(table).update(extendedGeoUpdates).eq('id', id)
+  if (error && isMissingGeoColumnError(error)) {
+    const geoRetry = await supabase.from(table).update(baseGeoUpdates).eq('id', id)
+    error = geoRetry.error
+  }
   if (error && isMissingGeoColumnError(error)) {
     const retry = await supabase.from(table).update(allowedUpdates).eq('id', id)
     error = retry.error
@@ -708,6 +730,80 @@ export async function updateItem(id, updates, user) {
   }
 
   return getItemById(id, user, { type: existing.type })
+}
+
+export async function updateRecoveryLocation(id, payload, user) {
+  const supabase = requireSupabase()
+  const existing = await getItemById(id, user)
+
+  if (existing.type !== 'found') {
+    throw new HttpError(400, 'Recovery location updates apply only to found item reports.')
+  }
+  if (existing.reporterId !== user.id && user.role !== 'admin') {
+    throw new HttpError(
+      403,
+      'Only the found-item reporter or an administrator can update the recovery location.',
+    )
+  }
+
+  const VALID_RECOVERY_STATUSES = new Set([
+    'at_found_location',
+    'moved_to_safe_location',
+    'handed_over',
+  ])
+  const recoveryStatus = VALID_RECOVERY_STATUSES.has(payload?.recoveryLocationStatus)
+    ? payload.recoveryLocationStatus
+    : 'moved_to_safe_location'
+
+  const { latitude: recLat, longitude: recLng } = parseGeoPair(
+    payload?.recoveryLatitude,
+    payload?.recoveryLongitude,
+  )
+  const recDesc = String(payload?.recoveryLocationDescription || '')
+    .trim()
+    .slice(0, 300)
+
+  if (recoveryStatus === 'moved_to_safe_location' && recLat === null && !recDesc) {
+    throw new HttpError(
+      400,
+      'Provide a safe recovery coordinate or description when moving an item.',
+    )
+  }
+
+  const updatePayload = {
+    recovery_location_status: recoveryStatus,
+    recovery_latitude: recLat,
+    recovery_longitude: recLng,
+    recovery_location_description: recDesc,
+    recovery_location_updated_at: new Date().toISOString(),
+  }
+
+  let schemaMigrationPending = false
+  const { error } = await supabase
+    .from('found_items')
+    .update(updatePayload)
+    .eq('id', id)
+
+  if (error) {
+    if (isMissingGeoColumnError(error)) {
+      schemaMigrationPending = true
+    } else {
+      throw new HttpError(500, `Failed to update recovery location: ${error.message}`)
+    }
+  }
+
+  if (user.role === 'admin' && existing.reporterId !== user.id) {
+    await supabase.from('admin_activity_logs').insert({
+      admin_id: user.id,
+      action: 'update_recovery_location',
+      target_table: 'found_items',
+      target_id: id,
+      details: { recoveryLocationStatus: recoveryStatus },
+    })
+  }
+
+  const updatedItem = await getItemById(id, user, { type: 'found' })
+  return { item: updatedItem, schemaMigrationPending }
 }
 
 export async function deleteItem(id, user) {

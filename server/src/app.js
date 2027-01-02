@@ -11,17 +11,47 @@ import notificationsRoutes from './routes/notifications.routes.js'
 
 const app = express()
 
-const allowedOrigins = process.env.CLIENT_URL
-  ? process.env.CLIENT_URL.split(',').map((origin) => origin.trim())
-  : true
+app.set('trust proxy', 1)
+
+export function buildAllowedOrigins(env = process.env) {
+  const configured = env.CLIENT_URL
+    ? env.CLIENT_URL.split(',')
+        .map((origin) => origin.trim())
+        .filter(Boolean)
+    : []
+
+  const vercelHosts = [
+    env.VERCEL_URL,
+    env.VERCEL_BRANCH_URL,
+    env.VERCEL_PROJECT_PRODUCTION_URL,
+  ]
+    .map((host) => String(host || '').trim())
+    .filter(Boolean)
+    .map((host) => (host.startsWith('http') ? host : `https://${host}`))
+
+  if (configured.length === 0 && vercelHosts.length === 0) {
+    return null
+  }
+
+  return new Set([...configured, ...vercelHosts])
+}
 
 app.use(
   cors({
-    origin: allowedOrigins,
+    origin(origin, callback) {
+      if (!origin) {
+        return callback(null, true)
+      }
+      const allowedSet = buildAllowedOrigins(process.env)
+      if (!allowedSet || allowedSet.has(origin)) {
+        return callback(null, true)
+      }
+      return callback(null, false)
+    },
     credentials: true,
   }),
 )
-app.use(express.json({ limit: '6mb' }))
+app.use(express.json({ limit: '4mb' }))
 
 app.get('/', (_req, res) => {
   res.status(200).json({

@@ -4,20 +4,18 @@ import ConfigNotice from '../components/ConfigNotice'
 import ItemCard from '../components/ItemCard'
 import EmptyState from '../components/ui/EmptyState'
 import { CardSkeleton } from '../components/ui/Skeleton'
-import { CAMPUS_ZONES, ITEM_CATEGORIES } from '../constants/campus'
-import { fetchItems, fetchLocations } from '../services/api'
+import { ITEM_CATEGORIES } from '../constants/campus'
+import { fetchItems } from '../services/api'
 
 const PAGE_SIZE = 9
 
 function ExplorePage() {
   const [items, setItems] = useState([])
-  const [locations, setLocations] = useState(CAMPUS_ZONES)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const [type, setType] = useState('all')
   const [category, setCategory] = useState('All')
-  const [building, setBuilding] = useState('All')
   const [status, setStatus] = useState('open')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
@@ -26,14 +24,6 @@ function ExplorePage() {
   const [viewMode, setViewMode] = useState('grid')
   const [page, setPage] = useState(1)
 
-  useEffect(() => {
-    fetchLocations()
-      .then((list) => {
-        if (list.length > 0) setLocations(list)
-      })
-      .catch(() => {})
-  }, [])
-
   const loadItems = useCallback(async () => {
     setLoading(true)
     setError('')
@@ -41,7 +31,6 @@ function ExplorePage() {
       const params = { limit: 100 }
       if (type !== 'all') params.type = type
       if (category !== 'All') params.category = category
-      if (building !== 'All') params.building = building
       if (status !== 'all') params.status = status
       if (dateFrom) params.dateFrom = dateFrom
       if (dateTo) params.dateTo = dateTo
@@ -60,7 +49,7 @@ function ExplorePage() {
     } finally {
       setLoading(false)
     }
-  }, [type, category, building, status, dateFrom, dateTo, sort, search])
+  }, [type, category, status, dateFrom, dateTo, sort, search])
 
   useEffect(() => {
     const timer = setTimeout(loadItems, 200)
@@ -81,7 +70,6 @@ function ExplorePage() {
   const clearFilters = () => {
     setType('all')
     setCategory('All')
-    setBuilding('All')
     setStatus('open')
     setDateFrom('')
     setDateTo('')
@@ -164,14 +152,14 @@ function ExplorePage() {
 
       {/* Search & Filters */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="grid gap-3 md:grid-cols-6">
+        <div className="grid gap-3 md:grid-cols-5">
           <div className="relative md:col-span-2">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search items, brands, colors, tags..."
+              placeholder="Search items, brands, locations, tags..."
               className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
             />
           </div>
@@ -186,20 +174,6 @@ function ExplorePage() {
             {ITEM_CATEGORIES.map((cat) => (
               <option key={cat} value={cat}>
                 {cat}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={building}
-            onChange={(e) => setBuilding(e.target.value)}
-            aria-label="Filter by campus location"
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-          >
-            <option value="All">All Locations</option>
-            {locations.map((zone) => (
-              <option key={zone.shortCode || zone.name} value={zone.name}>
-                {zone.name}
               </option>
             ))}
           </select>

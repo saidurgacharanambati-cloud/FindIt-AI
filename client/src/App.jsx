@@ -1,13 +1,18 @@
-import { Suspense, lazy } from 'react'
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { Suspense, lazy, useEffect } from 'react'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import AdminRoute from './components/AdminRoute'
 import AppShell from './components/AppShell'
 import ProtectedRoute from './components/ProtectedRoute'
+import PublicLayout from './components/PublicLayout'
 import { AuthProvider } from './context/AuthContext'
 import { ThemeProvider } from './context/ThemeContext'
 import { ToastProvider } from './context/ToastContext'
 
 const HomePage = lazy(() => import('./pages/HomePage'))
+const AboutPage = lazy(() => import('./pages/AboutPage'))
+const FeaturesPage = lazy(() => import('./pages/FeaturesPage'))
+const HowItWorksPage = lazy(() => import('./pages/HowItWorksPage'))
+const FAQPage = lazy(() => import('./pages/FAQPage'))
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage'))
 const TermsPage = lazy(() => import('./pages/TermsPage'))
 const LoginPage = lazy(() => import('./pages/LoginPage'))
@@ -18,7 +23,6 @@ const AuthCallbackPage = lazy(() => import('./pages/AuthCallbackPage'))
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'))
 const ExplorePage = lazy(() => import('./pages/ExplorePage'))
-const CampusMapPage = lazy(() => import('./pages/CampusMapPage'))
 const ReportItemPage = lazy(() => import('./pages/ReportItemPage'))
 const MyReportsPage = lazy(() => import('./pages/MyReportsPage'))
 const AiMatchesPage = lazy(() => import('./pages/AiMatchesPage'))
@@ -28,6 +32,16 @@ const ProfilePage = lazy(() => import('./pages/ProfilePage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 const ItemDetailPage = lazy(() => import('./pages/ItemDetailPage'))
 const AdminDashboardPage = lazy(() => import('./pages/AdminDashboardPage'))
+
+function ScrollToTop() {
+  const { pathname } = useLocation()
+
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [pathname])
+
+  return null
+}
 
 function PageFallback() {
   return (
@@ -43,12 +57,19 @@ function App() {
       <ToastProvider>
         <AuthProvider>
           <BrowserRouter>
+            <ScrollToTop />
             <Suspense fallback={<PageFallback />}>
               <Routes>
-                {/* Public Marketing & Legal Pages */}
-                <Route path="/" element={<HomePage />} />
-                <Route path="/privacy" element={<PrivacyPage />} />
-                <Route path="/terms" element={<TermsPage />} />
+                {/* Public Website & Legal Pages (Shared PublicLayout) */}
+                <Route element={<PublicLayout />}>
+                  <Route path="/" element={<HomePage />} />
+                  <Route path="/about" element={<AboutPage />} />
+                  <Route path="/features" element={<FeaturesPage />} />
+                  <Route path="/how-it-works" element={<HowItWorksPage />} />
+                  <Route path="/faq" element={<FAQPage />} />
+                  <Route path="/privacy" element={<PrivacyPage />} />
+                  <Route path="/terms" element={<TermsPage />} />
+                </Route>
 
                 {/* Dedicated Authentication Flows */}
                 <Route path="/login" element={<LoginPage />} />
@@ -68,7 +89,6 @@ function App() {
                 >
                   <Route path="/dashboard" element={<DashboardPage />} />
                   <Route path="/explore" element={<ExplorePage />} />
-                  <Route path="/map" element={<CampusMapPage />} />
                   <Route path="/report" element={<ReportItemPage />} />
                   <Route path="/my-reports" element={<MyReportsPage />} />
                   <Route path="/ai-matches" element={<AiMatchesPage />} />

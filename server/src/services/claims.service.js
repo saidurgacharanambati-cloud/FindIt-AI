@@ -72,29 +72,65 @@ async function hydrateClaims(supabase, rows, viewer = null) {
         .select('claim_id, answer_text')
         .in('claim_id', claimIds),
       lostIds.length > 0
-        ? supabase.from('lost_items').select('id, title').in('id', lostIds)
+        ? supabase.from('lost_items').select('*').in('id', lostIds)
         : Promise.resolve({ data: [] }),
       foundIds.length > 0
-        ? supabase.from('found_items').select('id, title').in('id', foundIds)
+        ? supabase.from('found_items').select('*').in('id', foundIds)
         : Promise.resolve({ data: [] }),
     ])
 
   const profileMap = new Map((profiles || []).map((p) => [p.id, p]))
   const responseMap = new Map((responses || []).map((r) => [r.claim_id, r.answer_text]))
-  const lostMap = new Map((lostItems || []).map((i) => [i.id, i.title]))
-  const foundMap = new Map((foundItems || []).map((i) => [i.id, i.title]))
+  const lostMap = new Map((lostItems || []).map((i) => [i.id, i]))
+  const foundMap = new Map((foundItems || []).map((i) => [i.id, i]))
 
   return rows.map((row) => {
     const itemId = row.item_type === 'lost' ? row.lost_item_id : row.found_item_id
-    const itemTitle =
-      row.item_type === 'lost' ? lostMap.get(itemId) : foundMap.get(itemId)
+    const itemRow = row.item_type === 'lost' ? lostMap.get(itemId) : foundMap.get(itemId)
+    const itemTitle = itemRow?.title
     const owner = profileMap.get(row.owner_id)
     const claimant = profileMap.get(row.claimant_id)
 
     const isApproved = row.status === 'approved'
-    const canSeeAssessment = Boolean(
+    const isOwnerOrAdmin = Boolean(
       viewer?.id && (viewer.id === row.owner_id || viewer.role === 'admin'),
     )
+    const canSeeAuthorizedLocation = isApproved || isOwnerOrAdmin
+
+    let authorizedLocation = null
+    const recStatus = itemRow?.recovery_location_status || 'at_found_location'
+    if (canSeeAuthorizedLocation && itemRow) {
+      const hasRecoveryCoords =
+        row.item_type === 'found' &&
+        itemRow.recovery_latitude != null &&
+        itemRow.recovery_longitude != null
+      const isMoved = row.item_type === 'found' && recStatus === 'moved_to_safe_location'
+      const isHandedOver = row.item_type === 'found' && recStatus === 'handed_over'
+
+      let navLat = null
+      let navLng = null
+      if (!isHandedOver) {
+        if (hasRecoveryCoords) {
+          navLat = Number(itemRow.recovery_latitude)
+          navLng = Number(itemRow.recovery_longitude)
+        } else if (!isMoved && itemRow.latitude != null && itemRow.longitude != null) {
+          navLat = Number(itemRow.latitude)
+          navLng = Number(itemRow.longitude)
+        }
+      }
+
+      authorizedLocation = {
+        building: itemRow.building || '',
+        locationName: itemRow.location_name || '',
+        locationDescription: itemRow.location_description || '',
+        latitude: navLat,
+        longitude: navLng,
+        recoveryLocationStatus: recStatus,
+        recoveryLocationDescription: itemRow.recovery_location_description || '',
+        isRecoveryLocation: hasRecoveryCoords || isMoved,
+      }
+    }
+
     return {
       id: row.id,
       itemId,
@@ -109,7 +145,9 @@ async function hydrateClaims(supabase, rows, viewer = null) {
       verificationAnswer: responseMap.get(row.id) || '',
       message: row.message || '',
       status: row.status,
-      ...(canSeeAssessment ? { aiAssessment: row.ai_assessment || null } : {}),
+      ...(isOwnerOrAdmin ? { aiAssessment: row.ai_assessment || null } : {}),
+      ...(authorizedLocation ? { authorizedLocation } : {}),
+      recoveryLocationStatus: recStatus,
       reviewerNote: row.reviewer_note || '',
       createdAt: row.created_at,
       updatedAt: row.updated_at,

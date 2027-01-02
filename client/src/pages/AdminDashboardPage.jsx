@@ -4,10 +4,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardList,
-  ExternalLink,
   FolderKanban,
-  MapPin,
-  Plus,
   RefreshCw,
   Shield,
   Trash2,
@@ -23,16 +20,13 @@ import { ListSkeleton, StatSkeleton } from '../components/ui/Skeleton'
 import { useAuth } from '../context/useAuth'
 import { useToast } from '../context/useToast'
 import {
-  createAdminLocation,
   deleteItem,
   fetchAdminOverview,
   fetchItems,
   reviewClaim,
-  updateAdminLocation,
   updateAdminUserRole,
   updateItem,
 } from '../services/api'
-import { buildGoogleMapsSearchUrl, hasGeoCoordinates } from '../utils/mapHelpers'
 
 function AdminDashboardPage() {
   const { user: currentUser } = useAuth()
@@ -47,19 +41,6 @@ function AdminDashboardPage() {
 
   const [confirmState, setConfirmState] = useState(null)
   const [processingConfirm, setProcessingConfirm] = useState(false)
-
-  const [locForm, setLocForm] = useState({
-    id: null,
-    shortCode: '',
-    name: '',
-    description: '',
-    latitude: '',
-    longitude: '',
-    googleMapsQuery: '',
-    isVerifiedCoordinate: true,
-    isActive: true,
-  })
-  const [savingLoc, setSavingLoc] = useState(false)
 
   const loadAdminData = useCallback(async () => {
     setLoading(true)
@@ -161,80 +142,12 @@ function AdminDashboardPage() {
     }
   }
 
-  const startEditLocation = (loc) => {
-    setLocForm({
-      id: loc.id || null,
-      shortCode: loc.shortCode || '',
-      name: loc.name || '',
-      description: loc.description || '',
-      latitude: loc.latitude !== null && loc.latitude !== undefined ? String(loc.latitude) : '',
-      longitude: loc.longitude !== null && loc.longitude !== undefined ? String(loc.longitude) : '',
-      googleMapsQuery: loc.googleMapsQuery || '',
-      isVerifiedCoordinate: Boolean(loc.isVerifiedCoordinate),
-      isActive: loc.isActive !== false,
-    })
-  }
-
-  const resetLocForm = () => {
-    setLocForm({
-      id: null,
-      shortCode: '',
-      name: '',
-      description: '',
-      latitude: '',
-      longitude: '',
-      googleMapsQuery: '',
-      isVerifiedCoordinate: true,
-      isActive: true,
-    })
-  }
-
-  const handleSaveLocation = async (e) => {
-    e.preventDefault()
-    if (savingLoc) return
-    setSavingLoc(true)
-    try {
-      const payload = {
-        shortCode: locForm.shortCode,
-        name: locForm.name,
-        description: locForm.description,
-        latitude: locForm.latitude === '' ? null : Number(locForm.latitude),
-        longitude: locForm.longitude === '' ? null : Number(locForm.longitude),
-        googleMapsQuery: locForm.googleMapsQuery,
-        isVerifiedCoordinate: locForm.isVerifiedCoordinate,
-        isActive: locForm.isActive,
-      }
-      const res = locForm.id
-        ? await updateAdminLocation(locForm.id, payload)
-        : await createAdminLocation(payload)
-
-      pushToast({
-        type: 'success',
-        title: locForm.id ? 'Location Updated' : 'Location Created',
-        message: res.schemaMigrationPending
-          ? 'Saved core location fields. Apply migration 202612270001 to store geographical latitude/longitude in PostgreSQL.'
-          : `"${res.location.name}" saved.`,
-      })
-      resetLocForm()
-      await loadAdminData()
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: 'Save Failed',
-        message: err.response?.data?.error || 'Could not save campus location.',
-      })
-    } finally {
-      setSavingLoc(false)
-    }
-  }
-
   const tabs = [
     { id: 'overview', label: 'Overview & Logs', icon: BarChart3 },
     { id: 'users', label: `Users (${overview?.users?.length || 0})`, icon: Users },
     { id: 'reports', label: `Reports (${allItems.length})`, icon: FolderKanban },
     { id: 'claims', label: `Claims (${overview?.claims?.length || 0})`, icon: ClipboardList },
     { id: 'recoveries', label: `Recoveries (${overview?.recoveries?.length || 0})`, icon: CheckCircle2 },
-    { id: 'locations', label: `Campus Map Setup (${overview?.locations?.length || 0})`, icon: MapPin },
   ]
 
   const filteredReports = allItems.filter((item) => {
@@ -259,7 +172,7 @@ function AdminDashboardPage() {
             Platform Governance &amp; Analytics
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Manage users, moderate reports and claims, audit recoveries, and configure verified campus map coordinates.
+            Manage users, moderate reports and claims, and audit recoveries.
           </p>
         </div>
 
@@ -489,7 +402,12 @@ function AdminDashboardPage() {
                           {item.status}
                         </span>
                         <span className="text-slate-400">
-                          by {item.reporterName} • {item.building || 'Campus'}
+                          by {item.reporterName} •{' '}
+                          {item.locationDescription || item.locationName || item.building || 'GPS Pin'}
+                          {item.latitude != null ? ` (${item.latitude}, ${item.longitude})` : ''}
+                          {item.type === 'found' && item.recoveryLocationStatus === 'moved_to_safe_location'
+                            ? ' • Recovery spot set'
+                            : ''}
                         </span>
                       </div>
                       <p className="mt-1 font-bold text-slate-900 dark:text-white">
@@ -638,216 +556,6 @@ function AdminDashboardPage() {
                   description="Verified handovers appear here when an ownership claim is approved."
                 />
               )}
-            </div>
-          )}
-
-          {/* Tab 6: Campus Location & Real Coordinate Configuration */}
-          {tab === 'locations' && (
-            <div className="grid gap-6 lg:grid-cols-2">
-              <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {locForm.id ? 'Edit Campus Location' : 'Add Campus Location'}
-                </h2>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Right-click a building in Google Maps to copy accurate{' '}
-                  <code className="font-mono">latitude, longitude</code> coordinates.
-                </p>
-
-                <form onSubmit={handleSaveLocation} className="mt-4 space-y-3 text-xs">
-                  <div className="grid grid-cols-3 gap-3">
-                    <div>
-                      <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-300">
-                        Code *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={locForm.shortCode}
-                        onChange={(e) =>
-                          setLocForm({ ...locForm, shortCode: e.target.value })
-                        }
-                        placeholder="LIB"
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-300">
-                        Building Name *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={locForm.name}
-                        onChange={(e) =>
-                          setLocForm({ ...locForm, name: e.target.value })
-                        }
-                        placeholder="Central Library"
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-300">
-                      Description
-                    </label>
-                    <input
-                      type="text"
-                      value={locForm.description}
-                      onChange={(e) =>
-                        setLocForm({ ...locForm, description: e.target.value })
-                      }
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-300">
-                        Latitude (-90 to 90)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        value={locForm.latitude}
-                        onChange={(e) =>
-                          setLocForm({ ...locForm, latitude: e.target.value })
-                        }
-                        placeholder="e.g. from Google Maps"
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-300">
-                        Longitude (-180 to 180)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        value={locForm.longitude}
-                        onChange={(e) =>
-                          setLocForm({ ...locForm, longitude: e.target.value })
-                        }
-                        placeholder="e.g. from Google Maps"
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-300">
-                      Google Maps Search Query (optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={locForm.googleMapsQuery}
-                      onChange={(e) =>
-                        setLocForm({ ...locForm, googleMapsQuery: e.target.value })
-                      }
-                      placeholder="Building Name, Your University Campus"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap gap-4 pt-1">
-                    <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={locForm.isVerifiedCoordinate}
-                        onChange={(e) =>
-                          setLocForm({
-                            ...locForm,
-                            isVerifiedCoordinate: e.target.checked,
-                          })
-                        }
-                      />
-                      Verified GPS coordinate
-                    </label>
-                    <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={locForm.isActive}
-                        onChange={(e) =>
-                          setLocForm({ ...locForm, isActive: e.target.checked })
-                        }
-                      />
-                      Active on map
-                    </label>
-                  </div>
-
-                  <div className="flex gap-2 pt-2">
-                    <button
-                      type="submit"
-                      disabled={savingLoc}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      {savingLoc ? 'Saving...' : locForm.id ? 'Update Location' : 'Add Location'}
-                    </button>
-                    {locForm.id && (
-                      <button
-                        type="button"
-                        onClick={resetLocForm}
-                        className="rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
-                      >
-                        Cancel Edit
-                      </button>
-                    )}
-                  </div>
-                </form>
-              </section>
-
-              <section className="space-y-2.5">
-                {overview.locations.map((loc) => {
-                  const previewUrl = buildGoogleMapsSearchUrl({
-                    latitude: loc.latitude,
-                    longitude: loc.longitude,
-                    query: loc.googleMapsQuery || loc.name,
-                  })
-                  return (
-                    <div
-                      key={loc.id}
-                      className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs dark:border-slate-800 dark:bg-slate-900"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="rounded bg-indigo-50 px-2 py-0.5 font-bold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
-                            {loc.shortCode}
-                          </span>
-                          <span className="font-bold text-slate-900 dark:text-white">
-                            {loc.name}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-slate-500 dark:text-slate-400">
-                          {hasGeoCoordinates(loc)
-                            ? `${loc.latitude}, ${loc.longitude} (${loc.isVerifiedCoordinate ? 'Verified' : 'Configured'})`
-                            : 'No geographical lat/lng configured yet'}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        {previewUrl && (
-                          <a
-                            href={previewUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
-                            title="Verify on Google Maps"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => startEditLocation(loc)}
-                          className="rounded-lg bg-slate-100 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
-                        >
-                          Edit
-                        </button>
-                      </div>
-                    </div>
-                  )
-                })}
-              </section>
             </div>
           )}
         </>

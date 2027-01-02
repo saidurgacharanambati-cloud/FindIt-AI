@@ -4,6 +4,7 @@ import {
   Info,
   Loader2,
   MapPin,
+  Navigation,
   Package,
   RefreshCw,
   Sparkles,
@@ -19,6 +20,12 @@ import {
   fetchItems,
   fetchMyAiMatches,
 } from '../services/api'
+import {
+  buildGoogleMapsDirectionsUrl,
+  formatDistance,
+  hasGeoCoordinates,
+  hasRecoveryGeoCoordinates,
+} from '../utils/mapHelpers'
 
 function AiMatchesPage() {
   const { user } = useAuth()
@@ -198,6 +205,12 @@ function AiMatchesPage() {
                   <span className="rounded-full border border-slate-200 px-2.5 py-0.5 text-[11px] font-medium uppercase text-slate-500 dark:border-slate-700 dark:text-slate-400">
                     Engine: {match.matchSource}
                   </span>
+                  {typeof match.distanceMeters === 'number' && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">
+                      <MapPin className="h-3 w-3" />
+                      {formatDistance(match.distanceMeters)} apart
+                    </span>
+                  )}
                 </div>
                 <span className="text-xs text-slate-400">
                   {match.createdAt?.slice(0, 10)}
@@ -255,7 +268,10 @@ function AiMatchesPage() {
                       <div className="flex flex-wrap items-center gap-3">
                         <span className="inline-flex items-center gap-1">
                           <MapPin className="h-3 w-3 text-indigo-500" />
-                          {item.building || 'Campus'}
+                          {item.locationDescription ||
+                            item.locationName ||
+                            item.building ||
+                            (item.isApproximateLocation ? 'Approximate area' : 'Campus')}
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Calendar className="h-3 w-3" />
@@ -263,13 +279,35 @@ function AiMatchesPage() {
                         </span>
                       </div>
 
-                      <Link
-                        to={`/items/${item.id}`}
-                        className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
-                      >
-                        Inspect / Claim
-                        <ArrowRight className="h-3 w-3" />
-                      </Link>
+                      <div className="flex items-center gap-2.5">
+                        {item.exactLocationAuthorized &&
+                          (hasRecoveryGeoCoordinates(item) || hasGeoCoordinates(item)) && (
+                            <a
+                              href={buildGoogleMapsDirectionsUrl({
+                                latitude: hasRecoveryGeoCoordinates(item)
+                                  ? item.recoveryLatitude
+                                  : item.latitude,
+                                longitude: hasRecoveryGeoCoordinates(item)
+                                  ? item.recoveryLongitude
+                                  : item.longitude,
+                                travelMode: 'walking',
+                              })}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                            >
+                              <Navigation className="h-3 w-3" />
+                              Navigate
+                            </a>
+                          )}
+                        <Link
+                          to={`/items/${item.id}`}
+                          className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                        >
+                          Inspect / Claim
+                          <ArrowRight className="h-3 w-3" />
+                        </Link>
+                      </div>
                     </div>
                   </div>
                 ))}

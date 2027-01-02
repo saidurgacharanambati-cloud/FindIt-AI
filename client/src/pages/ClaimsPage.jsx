@@ -2,7 +2,9 @@ import {
   Check,
   CheckCircle2,
   ClipboardList,
+  ExternalLink,
   Loader2,
+  Navigation,
   ShieldCheck,
   Sparkles,
   X,
@@ -19,6 +21,11 @@ import {
   reviewClaim,
   verifyClaimWithAI,
 } from '../services/api'
+import {
+  buildGoogleMapsDirectionsUrl,
+  buildGoogleMapsSearchUrl,
+  hasGeoCoordinates,
+} from '../utils/mapHelpers'
 
 const STATUS_BADGES = {
   pending:
@@ -342,15 +349,75 @@ function ClaimsPage() {
                     </p>
                   )}
 
-                  {claim.status === 'approved' && claim.ownerEmail && (
-                    <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
-                      <p className="font-semibold">
-                        Approved Handover Contact: {claim.ownerName} ({claim.ownerEmail})
-                      </p>
-                      <p className="mt-1">
-                        Arrange handover at a supervised public campus location and bring
-                        student ID if requested.
-                      </p>
+                  {claim.status === 'approved' && (
+                    <div className="mt-3 space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+                      {claim.ownerEmail && (
+                        <p className="font-semibold">
+                          Approved Handover Contact: {claim.ownerName} ({claim.ownerEmail})
+                        </p>
+                      )}
+                      {claim.authorizedLocation && (
+                        <>
+                          <p>
+                            <strong>
+                              {claim.authorizedLocation.isRecoveryLocation
+                                ? 'Authorized Recovery Spot:'
+                                : 'Authorized Item Location:'}
+                            </strong>{' '}
+                            {claim.authorizedLocation.recoveryLocationDescription ||
+                              claim.authorizedLocation.locationDescription ||
+                              claim.authorizedLocation.locationName ||
+                              claim.authorizedLocation.building ||
+                              'Coordinate handover with reporter'}
+                          </p>
+                          {claim.recoveryLocationStatus === 'handed_over' ? (
+                            <p className="font-semibold text-emerald-800 dark:text-emerald-300">
+                              Item already handed over — recovery pickup completed.
+                            </p>
+                          ) : hasGeoCoordinates(claim.authorizedLocation) ? (
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              <a
+                                href={buildGoogleMapsDirectionsUrl({
+                                  latitude: claim.authorizedLocation.latitude,
+                                  longitude: claim.authorizedLocation.longitude,
+                                  travelMode: 'walking',
+                                })}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                              >
+                                <Navigation className="h-3.5 w-3.5" />
+                                Get Directions in Google Maps
+                              </a>
+                              <a
+                                href={buildGoogleMapsSearchUrl({
+                                  latitude: claim.authorizedLocation.latitude,
+                                  longitude: claim.authorizedLocation.longitude,
+                                })}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-500/40 dark:bg-slate-900 dark:text-emerald-200"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                View Spot in Google Maps
+                              </a>
+                              <Link
+                                to={`/items/${claim.itemId}`}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-500/40 dark:bg-slate-900 dark:text-emerald-200"
+                              >
+                                View Item &amp; Map
+                              </Link>
+                            </div>
+                          ) : (
+                            <Link
+                              to={`/items/${claim.itemId}`}
+                              className="inline-flex items-center gap-1.5 pt-1 text-[11px] font-semibold text-emerald-800 underline dark:text-emerald-200"
+                            >
+                              View Item Details
+                            </Link>
+                          )}
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

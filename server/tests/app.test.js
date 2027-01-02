@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import app from '../src/app.js'
+import app, { buildAllowedOrigins } from '../src/app.js'
+import adminRouter from '../src/routes/admin.routes.js'
+import itemsRouter from '../src/routes/items.routes.js'
 
 let server
 let baseUrl
@@ -52,13 +56,12 @@ describe('Express REST API', () => {
     assert.equal(body.stats.resolved, 0)
   })
 
-  it('GET /api/items/locations returns campus zones fallback when Supabase is unconfigured', async () => {
-    const res = await fetch(`${baseUrl}/api/items/locations`)
-    assert.equal(res.status, 200)
-    const body = await res.json()
-    assert.equal(body.configured, false)
-    assert.ok(Array.isArray(body.locations))
-    assert.ok(body.locations.length >= 8)
+  it('omits removed legacy campus-setup routes from item and admin routers', () => {
+    const itemPaths = itemsRouter.stack.filter((l) => l.route).map((l) => l.route.path)
+    const adminPaths = adminRouter.stack.filter((l) => l.route).map((l) => l.route.path)
+    assert.equal(itemPaths.includes('/locations'), false)
+    assert.equal(adminPaths.includes('/locations'), false)
+    assert.equal(adminPaths.includes('/locations/:id'), false)
   })
 
   it('returns 503 on Supabase-backed routes when env credentials are not set', async () => {
@@ -74,7 +77,6 @@ describe('Express REST API', () => {
       authMeRes,
       adminRes,
       adminRoleRes,
-      adminLocRes,
     ] = await Promise.all([
       fetch(`${baseUrl}/api/items`),
       fetch(`${baseUrl}/api/ai/analyze`, { method: 'POST' }),
@@ -87,7 +89,6 @@ describe('Express REST API', () => {
       fetch(`${baseUrl}/api/auth/me`),
       fetch(`${baseUrl}/api/admin/overview`),
       fetch(`${baseUrl}/api/admin/users/user-1/role`, { method: 'PATCH' }),
-      fetch(`${baseUrl}/api/admin/locations`, { method: 'POST' }),
     ])
 
     assert.equal(itemsRes.status, 503)
@@ -101,7 +102,6 @@ describe('Express REST API', () => {
     assert.equal(authMeRes.status, 503)
     assert.equal(adminRes.status, 503)
     assert.equal(adminRoleRes.status, 503)
-    assert.equal(adminLocRes.status, 503)
   })
 
   it('returns 404 JSON for unknown routes', async () => {
@@ -109,5 +109,36 @@ describe('Express REST API', () => {
     assert.equal(res.status, 404)
     const body = await res.json()
     assert.equal(body.error, 'Not Found')
+  })
+
+  it('supports single-project Vercel root api/index.js, CORS origins, and non-overlapping SPA/API rewrites', async () => {
+    const { default: rootServerlessApp } = await import('../../api/index.js')
+    assert.equal(typeof rootServerlessApp, 'function')
+
+    const allowed = buildAllowedOrigins({
+      CLIENT_URL: 'http://localhost:5173, https://findit-campus.vercel.app',
+      VERCEL_URL: 'findit-campus-preview.vercel.app',
+      VERCEL_PROJECT_PRODUCTION_URL: 'findit-campus.vercel.app',
+    })
+    assert.ok(allowed.has('http://localhost:5173'))
+    assert.ok(allowed.has('https://findit-campus.vercel.app'))
+    assert.ok(allowed.has('https://findit-campus-preview.vercel.app'))
+
+    const vercelConfigPath = path.resolve(process.cwd(), '../vercel.json')
+    const vercelConfig = JSON.parse(fs.readFileSync(vercelConfigPath, 'utf8'))
+    assert.equal(vercelConfig.outputDirectory, 'client/dist')
+    assert.ok(
+      vercelConfig.rewrites.some(
+        (r) => r.source === '/api/(.*)' && r.destination === '/api/index.js',
+      ),
+    )
+    const spaFallback = vercelConfig.rewrites.find((r) => r.destination === '/index.html')
+    assert.ok(spaFallback)
+    assert.match(spaFallback.source, /\(\?!.*api/)
+    const spaPathRegex = new RegExp(`^${spaFallback.source.replace(/^\//, '')}$`)
+    for (const publicRoute of ['about', 'features', 'how-it-works', 'faq', 'privacy', 'terms']) {
+      assert.equal(spaPathRegex.test(publicRoute), true)
+    }
+    assert.equal(spaPathRegex.test('api/health'), false)
   })
 })
